@@ -10,6 +10,7 @@ Use this rule when reading KB files:
 
 Current high-value agent notes:
 
+- [Reliable messaging and reviewed tasks](17_messaging_and_review_roadmap.md) tracks the two release milestones, acceptance tests, and deferred work.
 - Origin: this project started as a replacement for tmux `send-keys` agent messaging. The durable boundary is SQLite inbox state plus app-server wake turns; tmux remains only the visible control surface.
 - [04_hardening_checklist.md](04_hardening_checklist.md): implemented baseline and remaining hardening work.
 - [05_installable_extension.md](05_installable_extension.md): package/config/lifecycle status.

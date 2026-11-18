@@ -23,4 +23,5 @@ Start here for operator-facing tmux-team docs. The `kb/` directory is agent-faci
 
 ## Design Notes
 
+- [Reliable messaging and reviewed tasks](../kb/17_messaging_and_review_roadmap.md) tracks planned work, verification, and release scope.
 - [Experimental Surfaces](experimental-surfaces.md): MCP and permission-hardening direction.
