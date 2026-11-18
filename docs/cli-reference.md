@@ -127,6 +127,43 @@ Use `broadcast --notice` for durable announcements that should not create claima
 tmux-team broadcast --notice --summary "Policy updated" --body "Read current operating notes." --exclude orchestrator
 ```
 
+### Reporting lines
+
+To give a team a reporting structure, add the following settings to its existing `team.toml`.
+
+```toml
+[team.policy]
+hierarchy = true
+
+[roles.trainer.policy]
+reports_to = "implementer"
+can_send_to = ["collector"]
+```
+
+The root is `orchestrator`. Each other role reports to it by default. A role can message itself, its manager, its direct reports, and the peers in its own `can_send_to` list. In this example the trainer can initiate work with the collector. The collector can return a linked result for that delegation. Each peer direction for new work is explicit. Configuration loading checks the reporting tree for cycles and unknown managers.
+
+The rules apply to cooperating agents sharing a local workspace. CLI commands use the actor from the role binding or an explicit global `--actor`. An operator working outside the bound control pane can use `--actor operator`. Bind an MCP server to its role with `TMUX_TEAM_ROLE` in the process environment. A sender label identifies the author in the message. The policy checks the bound actor, including the final destination after a routing hook. Broadcast preflight checks every destination before creating the first delivery. Teams retain their existing routing policy until they enable the hierarchy.
+
+### Reviewed work
+
+The issuer chooses one independent configured role it can contact and states what that role should verify. Here the orchestrator assigns a fix to the implementer and its verification to the collector.
+
+```bash
+tmux-team --actor orchestrator send --to implementer --summary "Fix the parser" \
+  --reviewer collector --criterion "The parser regression passes in the collector worktree" --review-window 1h
+tmux-team --actor implementer inbox next --auto-ack
+tmux-team --actor implementer review submit <task-id> --candidate <full-sha>
+tmux-team --actor collector inbox next --auto-ack
+tmux-team --actor collector review decide <task-id> --candidate <full-sha> \
+  --verdict accept --evidence "Ran the parser regression on this revision"
+tmux-team --actor implementer inbox complete <task-id> --summary "Verified fix" --reply-to-sender
+tmux-team --actor orchestrator review show <task-id>
+```
+
+Submission takes a full Git object ID or SHA-256 artifact digest. It queues one linked assignment for the reviewer and starts the review window, which defaults to one hour. The reviewer inspects that exact revision and supplies evidence. Use `--verdict changes` to request another candidate. Submitting a different revision requires a new verdict. Repeating a submission or an identical decision returns the recorded result. The assignee can finish the original task once its latest revision is accepted. Task acceptance and `stable approve` have separate records.
+
+An operator can decide on an outstanding candidate or override its verdict on an active task with `--actor operator`, `--evidence`, and `--reason`. Participants can inspect submissions, decisions, and overrides with `review show`. MCP exposes the same operations through `team_send` (`reviewer`, `criterion`, `review_seconds`) and `team_review` (`show`, `submit`, `decide`). A task that has no designated reviewer follows the ordinary completion flow.
+
 ## Inbox Work Loop
 
 Operators can run `tmux-team archive backfill` to import legacy message files, then `tmux-team archive verify` to check every stored body. See [backing up message history](receiving-and-hooks.md#backing-up-message-history).
@@ -239,7 +276,7 @@ tmux-team watchdog stop default
 
 `watchdog start` opens or reuses a visible tmux window named `tt-watchdogs`. Each runner gets its own titled pane such as `tt-watchdog-default`, and the window is tiled after each spawn. Runner state is stored in SQLite, appears in `status --verbose` and `dashboard`, and `pane list --all` marks watchdog panes as `infrastructure=watchdog`.
 
-Bare `watchdog` is report-only. `watchdog run --once` and `watchdog start` create durable inbox pressure only when `--delivery` is not `report-only`. Use `--notify-role` to pick the escalation target; otherwise tmux-team uses the scoped `--role`, then `orchestrator`, then the first configured role. Duplicate pressure is suppressed while an active watchdog escalation with the same correlation key is still queued, notified, claimed, or acknowledged.
+Bare `watchdog` reports findings. A delivery-enabled `watchdog run --once` or `watchdog start` can retry due wakes and queue an escalation. Use `--notify-role` to choose who receives it. A scoped runner defaults to the role's manager when hierarchy is enabled, or the scoped role otherwise. A team-wide runner defaults to `orchestrator` if configured, then the first role. An active escalation with the same correlation key suppresses duplicate messages while its failed wake remains eligible for retry.
 
 Paused watchdog runners remain non-terminal, preserve the last finding summary, suppress repeated findings from that runner, and surface review-due reminders through single-shot `tmux-team watchdog`. Use `watchdog stop` when the runner should end.
 

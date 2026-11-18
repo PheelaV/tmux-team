@@ -12,7 +12,7 @@ from typing import Any
 
 import tomli_w
 
-from .policy import RolePolicy, TeamPolicy, parse_role_policy, parse_team_policy
+from .policy import RolePolicy, TeamPolicy, parse_role_policy, parse_team_policy, validate_hierarchy
 
 DEFAULT_CONFIG_PATH = Path(".tmux-team/team.toml")
 DEFAULT_RUNTIME_DIR = Path(".tmux-team/runtime")
@@ -148,7 +148,7 @@ def load_config(
             policy=role_policy,
         )
 
-    return TeamConfig(
+    config = TeamConfig(
         name=team_name,
         runtime_dir=runtime_dir,
         roles=roles,
@@ -158,6 +158,11 @@ def load_config(
         policy=team_policy,
         extensions=extension_settings,
     )
+    try:
+        validate_hierarchy(config)
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from exc
+    return config
 
 
 def write_default_config(path: Path, name: str, runtime_dir: str | None) -> None:
@@ -185,6 +190,19 @@ def write_default_config(path: Path, name: str, runtime_dir: str | None) -> None
         },
     }
     path.write_text(tomli_w.dumps(data), encoding="utf-8")
+
+
+def write_resumed_config(path: Path, rendered: str) -> None:
+    """Refresh native bindings while retaining operator-owned policy and extension settings."""
+    with _config_update_lock(path):
+        existing = _read_config_data(path)
+        new = tomllib.loads(rendered)
+        new["team"] = {**existing.get("team", {}), **new["team"]}
+        for role, settings in new["roles"].items():
+            previous = existing.get("roles", {}).get(role, {})
+            if "policy" in previous:
+                settings["policy"] = previous["policy"]
+        _write_config_data_atomic(path, new)
 
 
 def write_operator_config(path: Path, operator: OperatorConfig) -> None:

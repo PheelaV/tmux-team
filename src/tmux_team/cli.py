@@ -70,6 +70,7 @@ from .extensions.runner import HookDenied, HookError
 from .lifecycle import LifecycleError, resume_team, sleep_team
 from .message_bodies import backfill_bodies, verify_bodies
 from .policy import PolicyContext, authorize, normalize_policy_mode
+from .reviews import review_action
 from .runtime_switch import (
     RuntimeSwitchError,
     configure_runtime_options,
@@ -80,7 +81,7 @@ from .runtime_switch import (
     runtime_show,
     switch_runtime,
 )
-from .service import TeamService
+from .service import Outgoing, TeamService
 from .store import (
     MESSAGE_STATE_FILTERS,
     OBLIGATION_ACTIVE_STATES,
@@ -91,12 +92,14 @@ from .store import (
     STALE_CLAIMED_STATE,
     TODO_STATES,
     Store,
+    message_transaction,
     normalize_priority,
     normalize_watchdog_runner_name,
     parse_utc_datetime,
     pending_count_from_state_counts,
 )
 from .watchdog_runner import (
+    responsible_role,
     watchdog_layout_command,
     watchdog_pane_setup_commands,
     watchdog_spawn_command,
@@ -161,7 +164,20 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.command == "ext":
                 return cmd_ext(args, config)
 
-            service = TeamService(store)
+            service = TeamService(store, context=policy_context)
+            if args.command == "review":
+                result = review_action(
+                    service,
+                    conn,
+                    args.review_command,
+                    args.task_id,
+                    candidate=getattr(args, "candidate", ""),
+                    verdict=getattr(args, "verdict", ""),
+                    evidence=getattr(args, "evidence", ""),
+                    reason=getattr(args, "reason", ""),
+                )
+                print(json_dumps(result))
+                return 0
             if args.command == "send":
                 return cmd_send(args, service, conn)
             if args.command == "broadcast":
@@ -476,6 +492,9 @@ def build_parser() -> argparse.ArgumentParser:
     send.add_argument("--to", required=True, dest="recipient")
     send.add_argument("--from", default=None, dest="sender")
     send.add_argument("--priority", default="normal", choices=("urgent", "high", "normal", "low"))
+    send.add_argument("--reviewer", help="Role responsible for accepting the candidate")
+    send.add_argument("--criterion", help="Acceptance criterion")
+    send.add_argument("--review-window", default="1h", help="Time for review after submission")
     send.add_argument("--summary", required=True)
     body = send.add_mutually_exclusive_group()
     body.add_argument("--body", help="Inline body text, or '-' to read stdin")
@@ -521,6 +540,18 @@ def build_parser() -> argparse.ArgumentParser:
         default="auto",
         help="Notification method: auto, display-message, send-keys, app-server-turn, or control-socket",
     )
+
+    review = subparsers.add_parser("review", help="Submit a candidate or record its acceptance decision")
+    reviews = review.add_subparsers(dest="review_command", required=True)
+    for command in ("show", "submit", "decide"):
+        sub = reviews.add_parser(command)
+        sub.add_argument("task_id")
+        if command != "show":
+            sub.add_argument("--candidate", required=True, help="Full Git SHA or SHA-256 digest")
+        if command == "decide":
+            sub.add_argument("--verdict", required=True, choices=("accept", "changes"))
+            sub.add_argument("--evidence", required=True)
+            sub.add_argument("--reason", default="", help="Reason for an operator override")
 
     inbox = subparsers.add_parser("inbox", help="Work with role inboxes")
     inbox_sub = inbox.add_subparsers(dest="inbox_command", required=True)
@@ -1232,6 +1263,8 @@ def infer_role_from_tmux_pane(config) -> str | None:
     pane = os.environ.get("TMUX_PANE")
     if not pane:
         return None
+    if config.operator.pane == pane:
+        return "operator"
     try:
         result = subprocess.run(
             ["tmux", "display-message", "-p", "-t", pane, f"#{{{ROLE_PANE_OPTION}}}"],
@@ -1402,6 +1435,17 @@ def cmd_status(args: argparse.Namespace, store: Store, conn) -> int:
         )
         if args.verbose:
             print(f"    agent: {role_runtime_summary(str(role['mode']), role_capabilities(role))}")
+            observations = conn.execute(
+                """SELECT (SELECT MAX(w.last_attempt) FROM wake_requests w JOIN messages m ON m.id=w.message_id
+                             WHERE m.recipient=?) AS last_wake_attempt,
+                          (SELECT MAX(created_at) FROM notifications WHERE role=? AND method IN
+                             ('app-server-turn','control-socket') AND state IN ('submitted','notified')) AS last_runtime_response,
+                          (SELECT MAX(created_at) FROM events WHERE actor=? AND (type IN
+                             ('message.claimed','message.acknowledged','message.completed','review.submit','review.decide') OR type LIKE 'todo.%'
+                             OR type LIKE 'obligation.%')) AS last_task_checkpoint""",
+                (role["name"],) * 3,
+            ).fetchone()
+            print("    " + " ".join(f"{key}={observations[key] or 'unknown'}" for key in dict(observations)))
             rows = store.list_active_messages(conn, role=role["name"], limit=args.active_limit)
             if not rows:
                 print("    active: none")
@@ -1780,6 +1824,9 @@ def cmd_send(args: argparse.Namespace, service: TeamService, conn) -> int:
         force=args.force,
         wake=not args.no_notify,
         notify_method=args.notify_method,
+        reviewer=args.reviewer,
+        criterion=args.criterion,
+        review_seconds=parse_positive_duration_seconds(args.review_window, "review window"),
         correlation_key=args.correlation_key,
         related_to=args.related_to,
         supersedes=args.supersedes,
@@ -1810,6 +1857,25 @@ def cmd_broadcast(args: argparse.Namespace, service: TeamService, conn) -> int:
     recipients = resolve_broadcast_recipients(args, service.store.config.roles)
     print(f"broadcast: {len(recipients)} recipient(s)")
     blocked = False
+    prepared = {}
+    if not args.notice:
+        for recipient in recipients:
+            prepared[recipient] = service.prepare_message(
+                conn,
+                Outgoing(
+                    args.sender,
+                    recipient,
+                    args.priority,
+                    args.summary,
+                    body,
+                    args.force,
+                    not args.no_notify,
+                    args.notify_method,
+                ),
+                args.actor or args.sender,
+            )
+        if len({item.recipient for item in prepared.values()}) != len(prepared):
+            raise ValueError("Broadcast hook mapped multiple deliveries to the same role")
     for recipient in recipients:
         if args.notice:
             result = service.send_notice(
@@ -1824,18 +1890,7 @@ def cmd_broadcast(args: argparse.Namespace, service: TeamService, conn) -> int:
                 actor=args.actor or args.sender,
             )
         else:
-            result = service.send_message(
-                conn,
-                sender=args.sender,
-                recipient=recipient,
-                priority=args.priority,
-                summary=args.summary,
-                body=body,
-                force=args.force,
-                wake=not args.no_notify,
-                notify_method=args.notify_method,
-                actor=args.actor or args.sender,
-            )
+            result = service.send_prepared(conn, prepared[recipient], args.actor or args.sender)
         message = result.message
         print(f"{message.id} {message.state} to={message.recipient} priority={message.priority}")
         print(f"body: {message.body_path}")
@@ -1880,6 +1935,9 @@ def cmd_inbox(args: argparse.Namespace, service: TeamService, conn) -> int:
         if args.auto_ack:
             row = service.ack_message(conn, args.role, row["id"], actor=args.actor)
         print_message(row, service.store.message_body_path(row), service.store.read_message_body(conn, row))
+        review = conn.execute("SELECT reviewer,criterion FROM review_requests WHERE task_id=?", (row["id"],)).fetchone()
+        if review:
+            print(f"reviewer: {review[0]} · criterion: {review[1]}")
         return 0
 
     if args.inbox_command == "list":
@@ -1910,12 +1968,6 @@ def cmd_inbox(args: argparse.Namespace, service: TeamService, conn) -> int:
         return 0
 
     if args.inbox_command == "complete":
-        open_todos = service.store.open_todo_count(conn, role=args.role, message_id=args.message_id)
-        if open_todos and not args.allow_open_todos:
-            raise ValueError(
-                f"Message {args.message_id} has {open_todos} open todo(s); "
-                "complete or supersede them, or pass --allow-open-todos"
-            )
         summary = completion_summary(args)
         result = service.complete_message_with_optional_reply(
             conn,
@@ -1925,6 +1977,7 @@ def cmd_inbox(args: argparse.Namespace, service: TeamService, conn) -> int:
             summary,
             reply_to_sender=args.reply_to_sender,
             reply_wake=not args.reply_no_notify,
+            allow_open_todos=args.allow_open_todos,
             actor=args.actor,
         )
         print(message_one_line(result.message))
@@ -2262,6 +2315,11 @@ def cmd_watchdog_run(args: argparse.Namespace, store: Store, service: TeamServic
                 sys.stdout.flush()
                 continue
             print_watchdog_runner_header(row, stale_grace_seconds=0)
+            if effective_delivery not in ("", "none", "report-only"):
+                target = watchdog_notify_target(
+                    store, conn, scope_role=effective_role, notify_role=effective_notify_role
+                )
+                service.retry_wakes(conn, effective_role, (f"watchdog:{name}", target))
             if findings:
                 for finding in findings:
                     print(format_watchdog_finding(finding))
@@ -2314,40 +2372,30 @@ def deliver_watchdog_pressure(
         return ""
     recipient = watchdog_notify_target(service.store, conn, scope_role=scope_role, notify_role=notify_role)
     correlation_key = watchdog_pressure_correlation_key(name, scope_role, recipient)
-    duplicates = service.store.find_duplicate_messages(
-        conn,
-        recipient=recipient,
-        summary="",
-        correlation_key=correlation_key,
-    )
-    if duplicates:
-        duplicate = duplicates[0]
-        return (
-            f"pressure_skipped: active message {duplicate['id']} "
-            f"state={duplicate['state']} to={recipient} correlation_key={correlation_key}"
-        )
-
     sender = f"watchdog:{name}"
-    summary = watchdog_pressure_summary(findings)
-    result = service.send_message(
-        conn,
-        sender=sender,
-        recipient=recipient,
-        priority=watchdog_pressure_priority(findings),
-        summary=summary,
-        body=watchdog_pressure_body(
-            name=name,
-            findings=findings,
-            scope_role=scope_role,
-            description=description,
-            goal=goal,
-        ),
+    outgoing = Outgoing(
+        sender,
+        recipient,
+        watchdog_pressure_priority(findings),
+        watchdog_pressure_summary(findings),
+        watchdog_pressure_body(name=name, findings=findings, scope_role=scope_role, description=description, goal=goal),
         force=True,
-        wake=True,
         notify_method=delivery_method,
         correlation_key=correlation_key,
-        actor=sender,
     )
+    prepared = service.prepare_message(conn, outgoing, sender, linked=True)
+    with message_transaction(conn) as exports:
+        duplicates = service.store.find_duplicate_messages(
+            conn, recipient=recipient, summary="", correlation_key=correlation_key
+        )
+        if duplicates:
+            duplicate = duplicates[0]
+            return (
+                f"pressure_skipped: active message {duplicate['id']} state={duplicate['state']} "
+                f"to={recipient} correlation_key={correlation_key}"
+            )
+        pending = service.persist_message(conn, prepared, exports)
+    result = service.finish_send(conn, pending, sender, allow_inactive=False)
     line = (
         f"pressure: {result.message.id} state={result.message.state} "
         f"to={recipient} priority={result.message.priority} correlation_key={correlation_key}"
@@ -2361,20 +2409,11 @@ def deliver_watchdog_pressure(
 
 
 def watchdog_notify_target(store: Store, conn, *, scope_role: str | None, notify_role: str | None) -> str:
-    if notify_role:
-        if store.get_role(conn, notify_role) is None:
-            raise KeyError(f"Unknown notify role: {notify_role}")
-        return notify_role
-    if scope_role:
-        if store.get_role(conn, scope_role) is None:
-            raise KeyError(f"Unknown role: {scope_role}")
-        return scope_role
-    if store.get_role(conn, "orchestrator") is not None:
-        return "orchestrator"
-    roles = store.list_roles(conn)
-    if not roles:
-        raise KeyError("No roles configured for watchdog pressure delivery")
-    return str(roles[0]["name"])
+    names = tuple(row["name"] for row in store.list_roles(conn))
+    role = responsible_role(store.config, names, scope_role, notify_role)
+    if role not in names:
+        raise KeyError(f"Unknown watchdog notification target: {role}")
+    return role
 
 
 def watchdog_pressure_correlation_key(name: str, scope_role: str | None, recipient: str) -> str:
@@ -3132,7 +3171,7 @@ def cmd_stable_sync(args: argparse.Namespace, store: Store, conn) -> int:
 
 def read_body(args: argparse.Namespace) -> str:
     if args.body_file:
-        return Path(args.body_file).expanduser().read_text(encoding="utf-8")
+        return Path(args.body_file).expanduser().read_bytes().decode("utf-8")
     if args.body == "-":
         return sys.stdin.read()
     if args.body is not None:
@@ -3320,6 +3359,32 @@ def watchdog_findings(
         ):
             findings.append(watchdog_message_finding("urgent_pending", "urgent", row))
 
+        for row in conn.execute(
+            """SELECT m.* FROM messages m JOIN wake_requests w ON w.message_id=m.id
+               JOIN roles r ON r.name=m.recipient WHERE m.recipient=? AND r.state='active'
+               AND m.priority!='urgent' AND m.state IN ('queued','notified','retrying')
+               AND m.created_at<=? ORDER BY m.created_at""",
+            (role_name, unacked_cutoff),
+        ):
+            findings.append(watchdog_message_finding("unclaimed_pending", "warning", row))
+
+        for row in conn.execute(
+            """SELECT s.task_id AS id, q.reviewer AS recipient, s.candidate AS summary,
+                      CASE WHEN m.state IS NULL OR m.state='completed' THEN 'review_missing' ELSE 'review_overdue' END AS kind
+               FROM submissions s JOIN review_requests q ON q.task_id=s.task_id
+               LEFT JOIN messages m ON m.id=s.review_message
+               WHERE q.reviewer=? AND s.verdict IS NULL AND (s.due<=? OR m.state IS NULL OR m.state='completed')""",
+            (role_name, now.isoformat()),
+        ):
+            findings.append(
+                {
+                    "kind": row["kind"],
+                    "severity": "warning",
+                    "role": role_name,
+                    "ref": row["id"],
+                    "summary": row["summary"],
+                }
+            )
         for row in store.list_reclaimable_messages(conn, role=role_name, limit=50):
             findings.append(watchdog_message_finding("stale_claimed", "warning", row))
 

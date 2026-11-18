@@ -1,11 +1,45 @@
 from __future__ import annotations
 
+import hashlib
+import json
+import secrets
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, fields, replace
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from .extensions.runner import HookRunner
-from .store import Message, Store, normalize_notify_method, normalize_priority, role_notify_method
+from .extensions.runner import HookError, HookRunner
+from .policy import PolicyContext, authorize
+from .store import (
+    AfterCommit,
+    Message,
+    Store,
+    message_transaction,
+    normalize_notify_method,
+    normalize_priority,
+    role_notify_method,
+    utc_now,
+)
+
+
+@dataclass(frozen=True)
+class Outgoing:
+    sender: str
+    recipient: str
+    priority: str
+    summary: str
+    body: str
+    force: bool = False
+    wake: bool = True
+    notify_method: str = "auto"
+    correlation_key: str | None = None
+    related_to: str | None = None
+    supersedes: str | None = None
+    message_kind: str = "task"
+    allow_duplicate: bool = False
+    reviewer: str | None = None
+    criterion: str | None = None
+    review_seconds: int = 3600
 
 
 @dataclass(frozen=True)
@@ -31,85 +65,90 @@ class CompleteMessageResult:
 
 
 class TeamService:
-    def __init__(self, store: Store, hook_runner: HookRunner | None = None):
+    def __init__(self, store: Store, hook_runner: HookRunner | None = None, *, context: PolicyContext | None = None):
         self.store = store
         self.hook_runner = hook_runner or HookRunner(store.config)
+        self.context = context or PolicyContext(mode=store.config.policy.mode)
 
-    def send_message(
-        self,
-        conn: sqlite3.Connection,
-        *,
-        sender: str,
-        recipient: str,
-        priority: str,
-        summary: str,
-        body: str,
-        force: bool = False,
-        wake: bool = True,
-        notify_method: str = "auto",
-        correlation_key: str | None = None,
-        related_to: str | None = None,
-        supersedes: str | None = None,
-        message_kind: str = "task",
-        allow_duplicate: bool = False,
-        actor: str | None = None,
-    ) -> SendMessageResult:
-        message_data: dict[str, Any] = {
-            "sender": sender,
-            "recipient": recipient,
-            "priority": normalize_priority(priority),
-            "summary": summary,
-            "body": body,
-            "force": force,
-            "wake": wake,
-            "notify_method": notify_method,
-            "correlation_key": correlation_key,
-            "related_to": related_to,
-            "supersedes": supersedes,
-            "message_kind": message_kind,
-            "allow_duplicate": allow_duplicate,
-        }
+    def prepare_message(self, conn, outgoing: Outgoing, actor: str | None, *, linked: bool = False) -> Outgoing:
         hooked = self.hook_runner.run(
-            self.store,
-            conn,
-            "message.before_create",
-            {"message": message_data},
-            actor=actor or sender,
-        ).data
-        message_data = dict(hooked.get("message") or {})
+            self.store, conn, "message.before_create", {"message": asdict(outgoing)}, actor=actor or outgoing.sender
+        ).data["message"]
+        values = {field.name: hooked.get(field.name, getattr(outgoing, field.name)) for field in fields(Outgoing)}
+        for key in ("sender", "recipient", "summary", "priority"):
+            values[key] = required_str(values, key)
+        for key in ("correlation_key", "related_to", "supersedes"):
+            values[key] = optional_str(values[key])
+        values["body"] = str(values["body"] or "")
+        values["priority"] = normalize_priority(values["priority"])
+        values["wake"] = outgoing.wake and bool(values["wake"])
+        prepared = Outgoing(**values)
+        if (prepared.reviewer, prepared.criterion) != (outgoing.reviewer, outgoing.criterion):
+            raise ValueError("A hook must preserve the issuer's review requirement")
+        if linked:
+            for key in ("sender", "recipient", "related_to", "message_kind", "correlation_key"):
+                if getattr(prepared, key) != getattr(outgoing, key):
+                    raise ValueError(f"A linked handoff must preserve {key}")
+        else:
+            authorize(
+                self.store.config, self.context, "message.send", sender=prepared.sender, recipient=prepared.recipient
+            )
+        if prepared.reviewer is not None or prepared.criterion is not None:
+            if prepared.message_kind != "task":
+                raise ValueError("Only a task can require review")
+            if (
+                not isinstance(prepared.reviewer, str)
+                or prepared.reviewer == prepared.recipient
+                or prepared.reviewer not in self.store.config.roles
+            ):
+                raise ValueError("Choose an independent configured reviewer")
+            if (
+                not isinstance(prepared.criterion, str)
+                or not prepared.criterion.strip()
+                or not isinstance(prepared.review_seconds, int)
+                or prepared.review_seconds <= 0
+            ):
+                raise ValueError("A reviewed task requires a criterion and positive review window")
+            try:
+                datetime.now(UTC) + timedelta(seconds=prepared.review_seconds)
+            except OverflowError as exc:
+                raise ValueError("Review window exceeds the supported timestamp range") from exc
+            authorize(
+                self.store.config, self.context, "message.send", sender=prepared.sender, recipient=prepared.reviewer
+            )
+        if self.store.get_role(conn, prepared.recipient) is None:
+            raise KeyError(f"Unknown recipient role: {prepared.recipient}")
+        return prepared
 
-        sender = required_str(message_data, "sender")
-        recipient = required_str(message_data, "recipient")
-        priority = normalize_priority(required_str(message_data, "priority"))
-        summary = required_str(message_data, "summary")
-        body = str(message_data.get("body") or "")
-        force = bool(message_data.get("force", force))
-        wake = bool(message_data.get("wake", wake))
-        notify_method = str(message_data.get("notify_method") or notify_method)
-        correlation_key = optional_str(message_data.get("correlation_key"))
-        related_to = optional_str(message_data.get("related_to"))
-        supersedes = optional_str(message_data.get("supersedes"))
-        message_kind = str(message_data.get("message_kind") or message_kind)
-        allow_duplicate = bool(message_data.get("allow_duplicate", allow_duplicate))
+    def send_message(self, conn: sqlite3.Connection, *, actor: str | None = None, **values) -> SendMessageResult:
+        prepared = self.prepare_message(conn, Outgoing(**values), actor)
+        return self.send_prepared(conn, prepared, actor)
 
+    def send_prepared(self, conn, prepared: Outgoing, actor: str | None) -> SendMessageResult:
+        with message_transaction(conn) as exports:
+            result = self.persist_message(conn, prepared, exports)
+        return self.finish_send(conn, result, actor, allow_inactive=prepared.force or prepared.priority == "urgent")
+
+    def persist_message(self, conn, prepared: Outgoing, exports: AfterCommit) -> SendMessageResult:
+        sender = prepared.sender
+        recipient = prepared.recipient
+        priority = prepared.priority
+        summary = prepared.summary
         role = self.store.get_role(conn, recipient)
-        if role is None:
-            raise KeyError(f"Unknown recipient role: {recipient}")
-
         duplicates: tuple[sqlite3.Row, ...] = ()
-        if not allow_duplicate:
+        if not prepared.allow_duplicate:
             duplicates = tuple(
                 self.store.find_duplicate_messages(
                     conn,
                     recipient=recipient,
                     summary=summary,
-                    correlation_key=correlation_key,
+                    correlation_key=prepared.correlation_key,
                 )
             )
 
         state = "queued"
         blocked = None
-        if role["state"] != "active" and not force and priority != "urgent":
+        if role["state"] != "active" and not prepared.force and priority != "urgent":
             state = f"blocked_by_role_{role['state']}"
             blocked = {"role": recipient, "state": role["state"]}
 
@@ -119,29 +158,100 @@ class TeamService:
             recipient=recipient,
             priority=priority,
             summary=summary,
-            body=body,
+            body=prepared.body,
             state=state,
-            correlation_key=correlation_key,
-            related_to=related_to,
-            supersedes=supersedes,
-            message_kind=message_kind,
+            correlation_key=prepared.correlation_key,
+            related_to=prepared.related_to,
+            supersedes=prepared.supersedes,
+            message_kind=prepared.message_kind,
+            wake_method=prepared.notify_method if state == "queued" and prepared.wake else None,
+            after_commit=exports,
         )
+        if prepared.reviewer:
+            conn.execute(
+                "INSERT INTO review_requests VALUES(?,?,?,?)",
+                (message.id, prepared.reviewer, prepared.criterion, prepared.review_seconds),
+            )
+        return SendMessageResult(message, blocked, None, duplicates)
+
+    def finish_send(
+        self, conn, result: SendMessageResult, actor: str | None, *, allow_inactive: bool = False
+    ) -> SendMessageResult:
         self.hook_runner.run(
             self.store,
             conn,
             "message.created",
             {
-                "message": message_to_dict(message),
-                "blocked": blocked,
-                "duplicates": [row_to_dict(row) for row in duplicates],
+                "message": message_to_dict(result.message),
+                "blocked": result.blocked,
+                "duplicates": [row_to_dict(row) for row in result.duplicates],
             },
-            actor=actor or sender,
+            actor=actor or result.message.sender,
+        )
+        return replace(
+            result, notification=self.deliver_wake(conn, result.message.id, actor=actor, initial=allow_inactive)
         )
 
-        notification = None
-        if state == "queued" and wake:
-            notification = self.notify_role(conn, recipient, notify_method, actor=actor or sender)
-        return SendMessageResult(message=message, blocked=blocked, notification=notification, duplicates=duplicates)
+    def deliver_wake(
+        self, conn, message_id: str, *, actor=None, initial=False, retry=False
+    ) -> NotificationResult | None:
+        now = datetime.now(UTC).replace(microsecond=0)
+        lease = secrets.token_hex(12)
+        with conn:
+            request = conn.execute(
+                """UPDATE wake_requests SET attempts=attempts+1, last_attempt=?, due=?, lease=?
+                   WHERE message_id=? AND due<=? AND EXISTS (
+                     SELECT 1 FROM messages m JOIN roles r ON r.name=m.recipient
+                     WHERE m.id=message_id AND m.state IN ('queued','notified','retrying')
+                       AND (r.state='active' OR ?))
+                   RETURNING method, attempts""",
+                (
+                    now.isoformat(),
+                    (now + timedelta(minutes=2)).isoformat(),
+                    lease,
+                    message_id,
+                    now.isoformat(),
+                    initial,
+                ),
+            ).fetchone()
+        if request is None:
+            return None
+        role = conn.execute("SELECT recipient FROM messages WHERE id=?", (message_id,)).fetchone()[0]
+        try:
+            result = self.notify_role(
+                conn, role, request["method"], actor=actor, bound=True, retry=request["attempts"] > 1 or retry
+            )
+        except (HookError, PermissionError, ValueError) as exc:
+            result = NotificationResult(False, str(exc), "manual")
+        retryable = result.method in ("app-server-turn", "control-socket")
+        delay = min(300, 5 * 2 ** min(6, request["attempts"] - 1))
+        due = None
+        if not result.ok and retryable:
+            due = (datetime.now(UTC) + timedelta(seconds=delay)).replace(microsecond=0).isoformat()
+        with conn:
+            conn.execute(
+                "UPDATE wake_requests SET due=?,lease=NULL,last_error=? WHERE message_id=? AND lease=?",
+                (due, None if result.ok else result.details, message_id, lease),
+            )
+        return result
+
+    def retry_wakes(self, conn, scope_role, notify_target=None) -> None:
+        rows = conn.execute(
+            """SELECT w.message_id FROM wake_requests w JOIN messages m ON m.id=w.message_id
+               JOIN roles r ON r.name=m.recipient WHERE w.due<=? AND r.state='active'
+               AND m.state IN ('queued','notified','retrying')
+               AND (? IS NULL OR m.recipient=? OR (m.sender=? AND m.recipient=?))
+               ORDER BY w.due,w.message_id LIMIT 100""",
+            (
+                utc_now(),
+                scope_role,
+                scope_role,
+                notify_target[0] if notify_target else None,
+                notify_target[1] if notify_target else None,
+            ),
+        ).fetchall()
+        for row in rows:
+            self.deliver_wake(conn, row["message_id"], retry=True)
 
     def send_notice(
         self,
@@ -156,6 +266,7 @@ class TeamService:
         notify_method: str = "auto",
         actor: str | None = None,
     ) -> SendMessageResult:
+        authorize(self.store.config, self.context, "message.send", sender=sender, recipient=recipient)
         role = self.store.get_role(conn, recipient)
         if role is None:
             raise KeyError(f"Unknown recipient role: {recipient}")
@@ -240,16 +351,10 @@ class TeamService:
         )
         return row
 
-    def complete_message(
-        self,
-        conn: sqlite3.Connection,
-        role: str,
-        message_id: str,
-        status: str,
-        summary: str,
-        *,
-        actor: str | None = None,
-    ) -> sqlite3.Row:
+    def complete_message(self, conn, role, message_id, status, summary, *, actor=None):
+        return self.complete_message_with_optional_reply(conn, role, message_id, status, summary, actor=actor).message
+
+    def prepare_completion(self, conn, role, message_id, status, summary, actor):
         data = self.hook_runner.run(
             self.store,
             conn,
@@ -267,59 +372,105 @@ class TeamService:
         message = data.get("message") or {}
         status = str(message.get("status") or status)
         summary = str(message.get("summary") if message.get("summary") is not None else summary)
-        row = self.store.complete_message(conn, role, message_id, status, summary)
-        self.hook_runner.run(
-            self.store,
-            conn,
-            "message.completed",
-            {"message": row_to_dict(row)},
-            actor=actor or role,
-        )
-        return row
+        return status, summary
+
+    def completion_receipt(self, conn, row, request) -> CompleteMessageResult | None:
+        receipt = conn.execute("SELECT * FROM completion_receipts WHERE task_id=?", (row["id"],)).fetchone()
+        if receipt is None:
+            return None
+        if receipt["request"] != request:
+            raise ValueError("Completion conflicts with the recorded request")
+        if row["state"] != "completed":
+            # Another connection may have committed between the original read and receipt lookup.
+            row = self.store._message_for_role(conn, row["recipient"], row["id"])
+        reply = None
+        if receipt["reply_id"]:
+            saved = conn.execute("SELECT * FROM messages WHERE id=?", (receipt["reply_id"],)).fetchone()
+            values = {f.name: saved[f.name] for f in fields(Message)}
+            values["body_path"] = self.store.message_body_path(saved)
+            blocked = None
+            if saved["state"].startswith("blocked_by_role_"):
+                blocked = {"role": saved["recipient"], "state": saved["state"].removeprefix("blocked_by_role_")}
+            reply = SendMessageResult(Message(**values), blocked)
+        return CompleteMessageResult(row, reply, receipt["skipped"])
 
     def complete_message_with_optional_reply(
         self,
-        conn: sqlite3.Connection,
-        role: str,
-        message_id: str,
-        status: str,
-        summary: str,
+        conn,
+        role,
+        message_id,
+        status,
+        summary,
         *,
-        reply_to_sender: bool = False,
-        reply_wake: bool = True,
-        actor: str | None = None,
+        reply_to_sender=False,
+        reply_wake=True,
+        actor=None,
+        allow_open_todos=False,
     ) -> CompleteMessageResult:
-        row = self.complete_message(conn, role, message_id, status, summary, actor=actor)
-        if not reply_to_sender:
-            return CompleteMessageResult(message=row)
-
-        sender = str(row["sender"])
-        if sender not in self.store.config.roles:
-            return CompleteMessageResult(message=row, reply_skipped=f"sender {sender!r} is not a managed role")
-        if is_completion_reply(self.store, conn, row):
-            return CompleteMessageResult(message=row, reply_skipped="message is already a completion reply")
-
-        reply_summary = f"{role} completed: {row['summary']}"
-        reply_body = (
-            f"Completed message: {row['id']}\n"
-            f"Original summary: {row['summary']}\n"
-            f"Status: {row['result_status']}\n"
-            f"Result: {row['result_summary']}"
-        )
-        reply = self.send_message(
-            conn,
-            sender=role,
-            recipient=sender,
-            priority="normal",
-            summary=reply_summary,
-            body=reply_body,
-            wake=reply_wake,
-            notify_method="auto",
-            related_to=row["id"],
-            message_kind="completion_notice",
-            actor=actor or role,
-        )
-        return CompleteMessageResult(message=row, reply=reply)
+        arguments = json.dumps([status, summary, reply_to_sender, reply_wake if reply_to_sender else False])
+        request = hashlib.sha256(arguments.encode()).hexdigest()
+        row = self.store._message_for_role(conn, role, message_id)
+        prior = self.completion_receipt(conn, row, request)
+        if prior:
+            return prior
+        status, summary = self.prepare_completion(conn, role, message_id, status, summary, actor)
+        skipped = None
+        prepared = None
+        if reply_to_sender:
+            if row["sender"] not in self.store.config.roles:
+                skipped = f"sender {row['sender']!r} is not a managed role"
+            elif is_completion_reply(self.store, conn, row):
+                skipped = "message is already a completion reply"
+            else:
+                prepared = self.prepare_message(
+                    conn,
+                    Outgoing(
+                        sender=role,
+                        recipient=row["sender"],
+                        priority="normal",
+                        summary=f"{role} completed: {row['summary']}",
+                        body=f"Completed message: {message_id}\nOriginal summary: {row['summary']}\nStatus: {status}\nResult: {summary}",
+                        wake=reply_wake,
+                        related_to=message_id,
+                        message_kind="completion_notice",
+                    ),
+                    actor,
+                    linked=True,
+                )
+        reply = None
+        with message_transaction(conn) as exports:
+            row = self.store._message_for_role(conn, role, message_id)
+            prior = self.completion_receipt(conn, row, request)
+            if prior:
+                return prior
+            if not allow_open_todos:
+                open_todos = self.store.open_todo_count(conn, role=role, message_id=message_id)
+                if open_todos:
+                    raise ValueError(
+                        f"Message {message_id} has {open_todos} open todo(s); "
+                        "complete or supersede them, or pass --allow-open-todos"
+                    )
+            if conn.execute("SELECT 1 FROM review_requests WHERE task_id=?", (message_id,)).fetchone():
+                latest = conn.execute(
+                    "SELECT verdict FROM submissions WHERE task_id=? ORDER BY id DESC LIMIT 1", (message_id,)
+                ).fetchone()
+                if not latest or latest["verdict"] != "accept":
+                    raise ValueError("Task requires acceptance of the current candidate")
+            if conn.execute(
+                "SELECT 1 FROM submissions WHERE review_message=? AND verdict IS NULL", (message_id,)
+            ).fetchone():
+                raise ValueError("Record a review decision for this assignment")
+            row = self.store.complete_message(conn, role, message_id, status, summary, after_commit=exports)
+            if prepared:
+                reply = self.persist_message(conn, prepared, exports)
+            conn.execute(
+                "INSERT INTO completion_receipts VALUES(?,?,?,?)",
+                (message_id, request, reply.message.id if reply else None, skipped),
+            )
+        self.hook_runner.run(self.store, conn, "message.completed", {"message": row_to_dict(row)}, actor=actor or role)
+        if reply:
+            reply = self.finish_send(conn, reply, actor or role)
+        return CompleteMessageResult(row, reply, skipped)
 
     def notify_role(
         self,
@@ -328,6 +479,8 @@ class TeamService:
         method: str = "auto",
         *,
         actor: str | None = None,
+        bound: bool = False,
+        retry: bool = False,
     ) -> NotificationResult:
         data = self.hook_runner.run(
             self.store,
@@ -337,13 +490,22 @@ class TeamService:
             actor=actor,
         ).data
         notification = data.get("notification") or {}
-        role = str(notification.get("role") or role)
+        final_role = str(notification.get("role") or role)
+        if bound and final_role != role:
+            raise ValueError("A queued wake must target its message recipient")
+        role = final_role
         method = normalize_notify_method(str(notification.get("method") or method))
         if method == "auto":
             role_row = self.store.get_role(conn, role)
             if role_row is None:
                 raise KeyError(f"Unknown role: {role}")
             method = normalize_notify_method(role_notify_method(role_row))
+        if retry and method not in ("app-server-turn", "control-socket"):
+            return NotificationResult(
+                False, f"Automatic retry requires structured delivery; configured method is {method}", method
+            )
+        if not bound or (self.store.config.policy.hierarchy and method == "send-keys"):
+            authorize(self.store.config, self.context, "role.notify", role=role, method=method)
         ok, details = self.store.notify_role(conn, role, method)
         event = "notification.after" if ok else "notification.failed"
         self.hook_runner.run(

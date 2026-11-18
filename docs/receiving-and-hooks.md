@@ -61,6 +61,12 @@ Once verification passes, a consistent SQLite backup contains the inbox history 
 
 ## Wake-Up
 
+Each queued task sent with wake delivery has a SQLite wake request. A delivery-enabled visible watchdog runner retries due structured wakes in its scope, including its own escalation to the responsible role. The delay starts at five seconds and doubles to a five-minute cap. Actual retry timing also depends on the runner interval. A two-minute lease makes an interrupted attempt retryable by a later tick. An uncertain external submission can ring the same inbox twice. Claiming still operates on one durable message. Quiet sends have no wake request, and retries wait while a role is paused.
+
+Run `tmux-team watchdog run --once --delivery app-server-turn` for a single recovery tick or keep a visible delivery-enabled runner active. A bare watchdog check reports findings. Aged wake-requested tasks produce `unclaimed_pending` findings, including normal priority. Pending reviews have their own deadline. With hierarchy enabled, a role-scoped escalation goes to its manager unless a notification target is configured. Verbose status shows the last wake attempt, the last recorded structured-runtime response, and the last task checkpoint separately. A runtime acknowledgement confirms transport activity.
+
+For new completions, SQLite commits the result, requested linked reply, and wake intent together. Retry a completion with the same result and reply options after a disconnect. The recorded receipt identifies the existing reply. Changing the result on retry reports a conflict. Earlier completed tasks retain their original records. Earlier queued tasks without a recorded wake intent can still be woken with `tmux-team notify <role>`.
+
 Non-app-server roles have two tmux notification modes, but only one should be considered safe by default.
 
 ### `display-message`

@@ -247,6 +247,10 @@ Initial bootstrap goals are orchestrator inputs only. `--goal` and `--goal-file`
 
 ## Completion Tracking
 
+New completions atomically record the result, optional linked reply, and its wake intent. Identical retries return one receipt. A delivery-enabled runner retries a failed structured wake against the existing message after backoff. The role's durable inbox remains authoritative on an ambiguous runtime acknowledgement.
+
+Teams may opt into reporting lines. Resolve effective recipients before broadcast delivery, including routes changed by hooks. A linked reply and a designated review assignment can travel along the original delegation. A reviewed task requires evidence and an acceptance decision for its current candidate from the named reviewer or an identified operator with an override reason.
+
 Message completion is durable state. Conversational completion replies are explicit but one-command.
 
 - `pending` is a derived message selector, not a stored message state. It means queued, notified, retrying, or expired claimed work, and `inbox list --state pending` must match the `status pending=N` count.
@@ -267,7 +271,7 @@ Message completion is durable state. Conversational completion replies are expli
 - After dispatch, end the current turn and rely on wake delivery. Shell-polling `inbox next` can claim a completion before its queued wake is delivered, creating a redundant empty turn and delaying exact sleep.
 - Completion replies must be stored as `message_kind='completion_notice'`.
 - `tmux-team inbox complete-replies --role ROLE` may bulk-complete claimed or acknowledged completion notices only; it must not close unread queued/notified notices.
-- Material completion notices must not terminate at an intermediate non-orchestrator role. If a delegated result affects the team goal, stable commit, blocker state, external run state, or operator-visible outcome, the recipient must reconcile upward to `orchestrator` with a concise durable message or by completing the still-active orchestrator-owned task.
+- When a delegated result affects the team goal, stable commit, blocker state, external run state, or operator-visible outcome, relay it to the orchestrator. Follow configured reporting lines or complete the issuer's active task with a linked reply.
 - A dispatcher must keep the message id returned by `tmux-team send`.
 - After fan-out, the dispatcher checks `tmux-team status`, `inbox list`, or events for that message's state before routing follow-up work.
 - For one logical work thread, reuse one stable `--correlation-key` across retries, follow-ups, and verification. Different keys are treated as different work, so near-synonym keys create avoidable duplicate work. Use `--allow-duplicate` only when redundant independent work is deliberate.
@@ -290,7 +294,7 @@ Long-running monitoring work must not be hidden as an indefinitely acknowledged 
 Watchdog checks are local supervision, not autonomous orchestration.
 
 - `tmux-team watchdog` reports durable-state findings such as urgent pending work, stale claims, claimed-but-unacked messages, old acknowledged tasks, overdue obligations, and review-due paused obligations/runners.
-- Bare watchdog checks are report-only. Delivery-enabled runners may create one durable inbox escalation and wake the target role; they must not mutate existing message/obligation state or write milestones.
+- Bare watchdog checks are read-only. A delivery-enabled runner may create one inbox escalation per active finding group, wake the responsible role, and update delivery bookkeeping on an eligible queued task. Roles own claims, completion, obligation changes, and milestones.
 - Bare `tmux-team watchdog` remains a single-shot report command for debugging and scripts.
 - Repeated checks should use the native visible runner lifecycle: `watchdog run`, `watchdog start`, `watchdog update`, `watchdog pause`, `watchdog resume`, `watchdog stop`, `watchdog list`, and `watchdog status`.
 - `watchdog run --once` may be used as a one-shot pressure/checker surface for scripts.

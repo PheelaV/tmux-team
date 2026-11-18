@@ -26,6 +26,7 @@ from .store import (
     parse_utc_datetime,
     pending_count_from_state_counts,
 )
+from .watchdog_runner import responsible_role
 
 
 class DashboardDependencyError(RuntimeError):
@@ -227,7 +228,8 @@ def collect_dashboard_snapshot(
             )
 
     for runner in store.list_watchdog_runners(conn, limit=alert_limit):
-        if role_filter is not None and not watchdog_matches_role(runner, role_filter, all_role_names=all_role_names):
+        recipient = responsible_role(store.config, all_role_names, runner["scope_role"], runner["notify_role"])
+        if role_filter is not None and role_filter not in (runner["scope_role"], recipient):
             continue
         display_state = watchdog_runner_display_state(runner, stale_grace_seconds=60)
         review_due = runner["state"] == "paused" and is_overdue(runner["review_at"])
@@ -253,7 +255,7 @@ def collect_dashboard_snapshot(
                 "scope": str(runner["scope_role"] or "team"),
                 "description": str(runner["description"] or "-"),
                 "goal": str(runner["goal"] or "-"),
-                "notify_role": str(runner["notify_role"] or "-"),
+                "notify_role": str(recipient or "-"),
                 "delivery": str(runner["delivery_method"]),
                 "last_run": str(runner["last_run_at"] or "-"),
                 "next_run": str(runner["next_run_at"] or "-"),
@@ -307,20 +309,6 @@ def collect_dashboard_snapshot(
         alerts=tuple(alerts),
         alert_history=tuple(alert_history),
     )
-
-
-def watchdog_matches_role(runner, role: str, *, all_role_names: tuple[str, ...]) -> bool:
-    return runner["scope_role"] == role or watchdog_effective_notify_role(runner, all_role_names) == role
-
-
-def watchdog_effective_notify_role(runner, all_role_names: tuple[str, ...]) -> str | None:
-    if runner["notify_role"]:
-        return str(runner["notify_role"])
-    if runner["scope_role"]:
-        return str(runner["scope_role"])
-    if "orchestrator" in all_role_names:
-        return "orchestrator"
-    return all_role_names[0] if all_role_names else None
 
 
 def notification_alert(row) -> DashboardAlert:

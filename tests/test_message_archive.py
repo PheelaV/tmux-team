@@ -75,6 +75,18 @@ class MessageArchiveTests(unittest.TestCase):
                 self.assertEqual(path.read_bytes(), message["body"].encode())
         self.assertEqual(list(self.store.messages_dir.iterdir()), [])
 
+    def test_cli_archives_body_file_with_original_line_endings(self) -> None:
+        body_file = self.root / "input.md"
+        body = "first line\r\nsecond 🐍\r\n".encode()
+        body_file.write_bytes(body)
+        code, _, error = self.cli(
+            "send", "--to", "worker", "--summary", "handoff", "--body-file", str(body_file), "--no-notify"
+        )
+        self.assertEqual(code, 0, error)
+        with closing(self.store.connect()) as conn:
+            message = conn.execute("SELECT * FROM messages").fetchone()
+            self.assertEqual(self.store.read_message_body(conn, message).encode(), body)
+
     def test_legacy_backfill_reports_missing_files_then_resumes_and_detects_corruption(self) -> None:
         with closing(self.store.connect()) as conn:
             messages = [

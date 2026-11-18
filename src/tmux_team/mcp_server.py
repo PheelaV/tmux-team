@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from contextlib import closing
 from typing import Any, TextIO
@@ -10,6 +11,8 @@ from . import __version__
 from .config import ConfigError, load_config
 from .extensions.manifest import ExtensionError
 from .extensions.runner import HookDenied, HookError
+from .policy import PolicyContext, authorize
+from .reviews import review_action
 from .service import TeamService
 from .store import (
     STALE_CLAIMED_STATE,
@@ -68,6 +71,9 @@ def list_tools() -> list[dict[str, Any]]:
                 "properties": {
                     "role": {"type": "string"},
                     "message_id": {"type": "string"},
+                    "reply_to_sender": {"type": "boolean", "default": False},
+                    "reply_wake": {"type": "boolean", "default": True},
+                    "allow_open_todos": {"type": "boolean", "default": False},
                     "status": {"type": "string", "default": "done"},
                     "summary": {"type": "string", "default": ""},
                 },
@@ -82,7 +88,10 @@ def list_tools() -> list[dict[str, Any]]:
                 "required": ["to", "summary"],
                 "properties": {
                     "to": {"type": "string"},
-                    "from": {"type": "string", "default": "operator"},
+                    "reviewer": {"type": "string"},
+                    "criterion": {"type": "string"},
+                    "review_seconds": {"type": "integer", "minimum": 1},
+                    "from": {"type": "string"},
                     "sender": {"type": "string"},
                     "priority": {"type": "string", "enum": ["urgent", "high", "normal", "low"], "default": "normal"},
                     "summary": {"type": "string"},
@@ -91,6 +100,19 @@ def list_tools() -> list[dict[str, Any]]:
                     "wake": {"type": "boolean", "default": True},
                 },
                 "additionalProperties": False,
+            },
+        },
+        {
+            "name": "team_review",
+            "description": "Inspect review history, submit a candidate, or decide on the current candidate.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["action", "task_id"],
+                "additionalProperties": False,
+                "properties": {
+                    "action": {"enum": ["show", "submit", "decide"]},
+                    **{key: {"type": "string"} for key in ("task_id", "candidate", "verdict", "evidence", "reason")},
+                },
             },
         },
         {
@@ -123,8 +145,20 @@ def call_tool(store: Store, conn: Any, name: str, arguments: dict[str, Any] | No
     args = arguments or {}
     if not isinstance(args, dict):
         raise ToolCallError("tool arguments must be an object")
-    service = TeamService(store)
+    context = PolicyContext(actor=os.environ.get("TMUX_TEAM_ROLE"), mode=store.config.policy.mode)
+    service = TeamService(store, context=context)
+    actions = {"team_inbox_next": "inbox.next", "team_ack": "inbox.ack", "team_complete": "inbox.complete"}
+    if name in actions:
+        authorize(store.config, context, actions[name], role=required_str(args, "role"))
 
+    if name == "team_review":
+        return review_action(
+            service,
+            conn,
+            required_str(args, "action"),
+            required_str(args, "task_id"),
+            **{key: str_arg(args, key, "") for key in ("candidate", "verdict", "evidence", "reason")},
+        )
     if name == "team_status":
         return team_status(store, conn)
     if name == "team_inbox_next":
@@ -189,6 +223,7 @@ def team_complete(service: TeamService, conn: Any, args: dict[str, Any]) -> dict
         summary,
         reply_to_sender=reply_to_sender,
         reply_wake=reply_wake,
+        allow_open_todos=bool_arg(args, "allow_open_todos", False),
         actor=role,
     )
     result: dict[str, Any] = {"message": message_dict(service.store, conn, completed.message)}
@@ -208,7 +243,7 @@ def team_complete(service: TeamService, conn: Any, args: dict[str, Any]) -> dict
 
 def team_send(service: TeamService, conn: Any, args: dict[str, Any]) -> dict[str, Any]:
     recipient = required_str(args, "to")
-    sender = str(args.get("from") or args.get("sender") or "operator")
+    sender = str(args.get("from") or args.get("sender") or service.context.actor or "operator")
     priority = str_arg(args, "priority", "normal")
     normalize_priority(priority)
     summary = required_str(args, "summary")
@@ -223,6 +258,9 @@ def team_send(service: TeamService, conn: Any, args: dict[str, Any]) -> dict[str
         priority=priority,
         summary=summary,
         body=body,
+        reviewer=args.get("reviewer"),
+        criterion=args.get("criterion"),
+        review_seconds=int_arg(args, "review_seconds", 3600),
         force=force,
         wake=wake,
         notify_method="auto",
@@ -307,6 +345,9 @@ def message_dict(store: Store, conn: Any, row: Any, *, include_body: bool = Fals
         "result_status": row["result_status"],
         "result_summary": row["result_summary"],
     }
+    review = conn.execute("SELECT reviewer,criterion FROM review_requests WHERE task_id=?", (row["id"],)).fetchone()
+    if review:
+        result["review"] = dict(review)
     if include_body:
         result["body"] = store.read_message_body(conn, row)
     elif row["body_hash"] and not body_path.exists():

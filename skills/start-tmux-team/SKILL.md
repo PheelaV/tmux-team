@@ -211,9 +211,13 @@ tmux-team milestone add --kind routing --summary "Team started" --team
 
 ## Messaging And Supervision
 
+In a hierarchy-enabled team, send new work to your manager, direct reports, or configured peers. Return delegated results with `--reply-to-sender`. When an inbox task names a reviewer, use `review submit <task-id> --candidate <full-sha-or-digest>` after claiming it. The reviewer checks the criterion and uses `review decide` with the same candidate, evidence, and an `accept` or `changes` verdict. Complete the original task after acceptance. The operator can inspect the history with `review show`.
+
+After a disconnected completion, retry with the same result and reply options. A delivery-enabled watchdog runner retries failed structured wakes. Reuse the existing inbox item when investigating a stalled handoff.
+
 Complete delegated work with `tmux-team inbox complete ... --reply-to-sender` so the sender receives a normal durable completion notice. Do not also send the same result as a new task; send another message only when it represents genuinely separate follow-up work. Do not use completion replies for pure bookkeeping that would create reply loops.
 
-Material delegated results must not terminate at an intermediate non-orchestrator role. If a completion notice affects the team goal, stable commit, blocker state, external run state, or operator-visible result, send a concise upward report to `orchestrator` or complete the still-active orchestrator-owned task with `--reply-to-sender`.
+If a delegated result affects the team goal, stable commit, blocker state, external run state, or operator-visible outcome, relay it to the orchestrator. Follow configured reporting lines or complete the issuer's active task with `--reply-to-sender`.
 
 Use one stable `--correlation-key` per logical work thread across retries, follow-ups, and verification. Check `status --verbose` or `inbox list --verbose` before sending duplicate-looking work.
 

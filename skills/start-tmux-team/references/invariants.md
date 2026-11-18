@@ -66,7 +66,7 @@ Never use tmux stdin as the production wake path for managed agent roles.
 - After dispatching delegated work, the sender must end its turn and rely on the configured wake transport. It must not poll `inbox next` or sleep in a polling loop while waiting; doing so can race and delay the queued completion wake.
 - Only `inbox next` proves the role has no claimable work. `inbox list --state pending` is the matching read-only supervision view and includes queued, notified, retrying, and expired claimed work; narrower state filters are diagnostic only.
 - Use `--reply-to-sender` when completing work delegated by another managed role, so the sender is woken without a second hand-written send command. Do not send the same result again as a new task.
-- Completion notices are not team-level reconciliation by themselves. If a non-orchestrator role receives a completion notice with material impact on the team goal, stable commit, blocker state, external run state, or operator-visible result, it must send or complete a concise upward report to `orchestrator`.
+- Relay material delegated results to the orchestrator through configured reporting lines or by completing the issuer's active task with a linked reply.
 - Completion can carry detail with `--body` or `--body-file`; keep `--summary` concise.
 - Role panes are bound to team config and role; do not put full config paths in normal wake instructions.
 - `--goal` and `--goal-file` seed only the initial operator message to orchestrator. They are not role startup prompts; the orchestrator decomposes the objective into role-specific inbox messages.
@@ -75,6 +75,11 @@ Never use tmux stdin as the production wake path for managed agent roles.
 - Broadcast recipient shaping must use either `--only` or `--exclude`, not both.
 
 ## Supervision
+
+- A completion and its requested linked reply share one SQLite transaction. Matching retries recover that receipt. A failed structured wake can be retried without sending another task.
+- An opt-in reporting tree limits new conversations to configured routes. Return linked results to the issuer. Send broader escalation through the responsible manager.
+- Only the assignee submits a candidate for a reviewed task. Only the named reviewer or an explicitly identified operator can decide on the current candidate. Record evidence and an operator override reason when applicable. Each different revision needs its own decision.
+- Watchdogs use deadlines to flag missing or overdue review. The verdict comes from the reviewer or operator.
 
 Use `tmux-team status --verbose` and `tmux-team dashboard` before scraping pane output. Dashboard views are read-only. Role-filtered dashboard views must scope roles, active work, obligations, milestones, memory, pane previews, role notification alerts, and watchdog runners whose scope or notify target matches the selected role. The live dashboard should keep modal help, independently focusable/scrollable sections, and a compact recent alert panel plus scrollable alert history.
 
@@ -189,7 +194,7 @@ Watchdog checks are local supervision, not autonomous orchestration.
 - Watchdog runners must stay visible in tmux and self-describing in pane output.
 - Runner state must be inspected through `watchdog list`, `watchdog status`, `status --verbose`, `dashboard`, or `pane list --all`.
 - Do not confuse obligations with watchdog runners: obligations are role-owned commitments; watchdog runners are periodic checkers.
-- Delivery-enabled watchdog runners may create durable inbox pressure and wake the target role. Bare checks do not wake roles. Watchdog checks must not mutate existing inbox/obligation state or write milestones by default.
+- Bare watchdog checks are read-only. A delivery-enabled runner can create one durable escalation, wake the responsible role, and retry an eligible wake on an existing task. Roles own claims, completion, obligation changes, and milestones.
 
 ## Milestone Log
 

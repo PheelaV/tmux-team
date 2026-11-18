@@ -59,6 +59,7 @@ verifier: LIVE DEMO VERIFY OK
 
 - Visible tmux panes for every role, plus a separate runtime-matched `tt-control` operator agent.
 - Durable SQLite inboxes with claim, ack, complete, completion replies, and reclaimable stale work.
+- Optional reporting lines and independent acceptance of a specific commit or artifact. [Routing and review examples](docs/cli-reference.md#reporting-lines)
 - Runtime-appropriate structured wake delivery: Codex app-server turns or ACP TUI control sockets, never production
   `tmux send-keys`.
 - Per-role scratchpad memory for long-lived state and active-message todos for reset-safe substeps.
@@ -448,7 +449,7 @@ just congestion-smoke-test
 
 `just integration-test` is the default local confidence suite. It runs Ruff, unit tests, the real tmux
 bootstrap/sleep layout smoke, the basic fake-agent workflow, bootstrap and workflow checks on isolated tmux servers
-with one-based window and pane indexes, and the congestion/multiple-message workflow.
+with one-based window and pane indexes, the congestion/multiple-message workflow, and a reviewed fix carried through wake recovery, sleep/resume, and database restore.
 
 Visible tmux run:
 

@@ -3,6 +3,20 @@ from __future__ import annotations
 import shlex
 from pathlib import Path
 
+from .config import TeamConfig
+from .policy import supervisor
+
+
+def responsible_role(config: TeamConfig, roles: tuple[str, ...], scope: str | None, notify: str | None) -> str | None:
+    if notify is not None:
+        return notify
+    if scope is not None:
+        if config.policy.hierarchy and scope in config.roles:
+            return supervisor(config, scope) or scope
+        return scope
+    return "orchestrator" if "orchestrator" in roles else next(iter(roles), None)
+
+
 WATCHDOG_PANE_OPTION = "@tmux-team-watchdog"
 WATCHDOGS_WINDOW = "tt-watchdogs"
 

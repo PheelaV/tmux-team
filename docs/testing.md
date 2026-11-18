@@ -80,6 +80,7 @@ just integration-test
 just bootstrap-layout-smoke-test
 just smoke-test
 just one-based-index-smoke-test
+just reviewed-delivery-smoke-test
 just congestion-smoke-test
 ```
 
@@ -90,7 +91,8 @@ just congestion-smoke-test
 - the real tmux bootstrap/sleep layout smoke;
 - the basic fake-agent workflow;
 - bootstrap/sleep and the basic workflow on isolated tmux servers with `base-index=1` and `pane-base-index=1`;
-- the congestion/multiple-message workflow.
+- the congestion/multiple-message workflow;
+- a reviewed fix with independent Git worktrees, an interrupted wake, watchdog recovery, tmux sleep/resume, and verification of a restored SQLite backup. The scenario uses a fake Codex process. Unit tests also exercise retry delivery over both runtime protocols.
 
 `bootstrap-layout-smoke-test` verifies the real bootstrap tmux shape with a fake Codex binary: `tt-control`, isolated `tt-app-server`, and one tiled `tt-agents` window with the default role panes. It then runs `tmux-team sleep`, verifies a TOML sleep snapshot, and confirms only `tt-control` remains.
 

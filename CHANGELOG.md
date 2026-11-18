@@ -4,6 +4,9 @@ All notable user-visible changes should be recorded here. Keep migration notes c
 
 ## Unreleased
 
+- Completion and a requested linked reply now commit together. Matching retries return the saved result. Delivery-enabled watchdogs retry failed structured wakes and report aged unclaimed work.
+- Teams can enable reporting lines with `team.policy.hierarchy` and configure a role's `reports_to` and peer destinations. Native resume preserves role and team policies.
+- A sender can designate a reviewer and acceptance criterion. The assignee submits a candidate hash, and the reviewer records a verdict and evidence for that revision. See [reviewed work](docs/cli-reference.md#reviewed-work).
 - New deliveries store deduplicated, checksummed message bodies in SQLite. When upgrading an existing team,
   back up the runtime first, then run `tmux-team archive backfill` and `tmux-team archive verify`
   before relying on a database-only message backup. See [message backups](docs/receiving-and-hooks.md#backing-up-message-history).

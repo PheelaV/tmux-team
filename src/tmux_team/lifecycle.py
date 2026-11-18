@@ -27,6 +27,7 @@ from .bootstrap import (
     label_role_pane,
     normalize_agent_layout,
     prepare_grouped_agent_window,
+    render_team_config,
     resolve_tool_executable,
     role_resume_prompt,
     role_resume_spawn_command,
@@ -35,9 +36,8 @@ from .bootstrap import (
     wait_for_app_server,
     wait_for_loaded_thread,
     write_role_env_files,
-    write_team_config,
 )
-from .config import OperatorConfig, TeamConfig, load_config, update_role_runtime_binding
+from .config import OperatorConfig, TeamConfig, load_config, update_role_runtime_binding, write_resumed_config
 from .display import format_seconds_duration
 from .runtime_switch import RuntimeSwitchError, acp_option_capabilities, prepare_runtime_handoff, recovery_prompt
 from .store import Store, utc_now
@@ -395,8 +395,8 @@ def resume_team(
     role_scratchpads = {
         role: config.roles[role].scratchpad or f".tmux-team/memory/{role}.md" for role in roles if role in config.roles
     }
-    write_team_config(
-        config.config_path,
+    rendered = render_team_config(
+        config.name,
         str(config.runtime_dir),
         endpoint,
         resumed_bindings,
@@ -404,9 +404,9 @@ def resume_team(
         role_profile,
         role_launch_options,
         role_scratchpads,
-        force=True,
         operator=operator_config_from_snapshot(snapshot, fallback=config.operator),
     )
+    write_resumed_config(config.config_path, rendered)
     write_role_env_files(config.config_path, resumed_bindings)
 
     resumed_config = load_config(config.config_path)

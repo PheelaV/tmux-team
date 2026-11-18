@@ -8,7 +8,8 @@ import sqlite3
 import subprocess
 import tempfile
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -41,7 +42,18 @@ OBLIGATION_STATES = OBLIGATION_VISIBLE_STATES + ("done", "failed", "cancelled")
 TODO_STATES = ("open", "done", "superseded")
 WATCHDOG_RUNNER_STATES = ("running", "paused", "stopped", "failed")
 PRIORITY_ORDER = {"urgent": 0, "high": 1, "normal": 2, "low": 3}
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
+AfterCommit = list[Callable[[], None]]
+
+
+@contextmanager
+def message_transaction(conn: sqlite3.Connection) -> Iterator[AfterCommit]:
+    exports: AfterCommit = []
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        yield exports
+    for export in exports:
+        export()
 
 
 @dataclass(frozen=True)
@@ -151,6 +163,37 @@ class Store:
 
             CREATE INDEX IF NOT EXISTS idx_messages_recipient_state_created
               ON messages(recipient, state, created_at);
+
+            CREATE TABLE IF NOT EXISTS completion_receipts (
+              task_id TEXT PRIMARY KEY REFERENCES messages(id),
+              request TEXT NOT NULL,
+              reply_id TEXT UNIQUE REFERENCES messages(id),
+              skipped TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS review_requests (
+              task_id TEXT PRIMARY KEY REFERENCES messages(id), reviewer TEXT NOT NULL,
+              criterion TEXT NOT NULL, window_seconds INTEGER NOT NULL CHECK(window_seconds>0)
+            );
+            CREATE TABLE IF NOT EXISTS submissions (
+              id INTEGER PRIMARY KEY,
+              task_id TEXT NOT NULL REFERENCES review_requests(task_id),
+              candidate TEXT NOT NULL, review_message TEXT UNIQUE NOT NULL REFERENCES messages(id),
+              submitted_at TEXT NOT NULL, due TEXT NOT NULL,
+              verdict TEXT, evidence TEXT, decided_by TEXT, decided_at TEXT, override_reason TEXT,
+              UNIQUE(task_id,candidate)
+            );
+
+            CREATE TABLE IF NOT EXISTS wake_requests (
+              message_id TEXT PRIMARY KEY REFERENCES messages(id),
+              method TEXT NOT NULL,
+              attempts INTEGER NOT NULL DEFAULT 0,
+              last_attempt TEXT,
+              due TEXT,
+              lease TEXT,
+              last_error TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_wakes_due ON wake_requests(due);
 
             CREATE TABLE IF NOT EXISTS notifications (
               id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -341,12 +384,17 @@ class Store:
         related_to: str | None = None,
         supersedes: str | None = None,
         message_kind: str = "task",
+        wake_method: str | None = None,
+        after_commit: AfterCommit | None = None,
     ) -> Message:
         now = utc_now()
         message_id = new_message_id()
         body_path = self.messages_dir / f"{message_id}.md"
         body_bytes = body.encode("utf-8")
-        body_path.write_bytes(body_bytes)
+        if after_commit is None:
+            body_path.write_bytes(body_bytes)
+        else:
+            after_commit.append(lambda: body_path.write_bytes(body_bytes))
         digest = store_body(conn, body_bytes)
         conn.execute(
             """
@@ -373,6 +421,10 @@ class Store:
                 normalize_message_kind(message_kind),
             ),
         )
+        if wake_method is not None:
+            conn.execute(
+                "INSERT INTO wake_requests(message_id,method,due) VALUES(?,?,?)", (message_id, wake_method, now)
+            )
         self.record_event(
             conn,
             "message.created",
@@ -388,8 +440,10 @@ class Store:
                 "supersedes": empty_to_none(supersedes),
                 "message_kind": normalize_message_kind(message_kind),
             },
+            after_commit=after_commit,
         )
-        conn.commit()
+        if after_commit is None:
+            conn.commit()
         return Message(
             message_id,
             sender,
@@ -1679,6 +1733,8 @@ class Store:
         message_id: str,
         result_status: str,
         result_summary: str,
+        *,
+        after_commit: AfterCommit | None = None,
     ) -> sqlite3.Row:
         now = utc_now()
         row = self._message_for_role(conn, role, message_id)
@@ -1706,8 +1762,10 @@ class Store:
             role,
             message_id,
             {"status": result_status, "summary": result_summary, "previous_state": row["state"]},
+            after_commit=after_commit,
         )
-        conn.commit()
+        if after_commit is None:
+            conn.commit()
         return updated
 
     def complete_completion_notices(
@@ -2457,6 +2515,8 @@ class Store:
         actor: str | None,
         ref_id: str | None,
         payload: dict[str, Any],
+        *,
+        after_commit: AfterCommit | None = None,
     ) -> None:
         now = utc_now()
         payload_json = json.dumps(payload, sort_keys=True)
@@ -2464,6 +2524,12 @@ class Store:
             "INSERT INTO events(created_at, type, actor, ref_id, payload_json) VALUES (?, ?, ?, ?, ?)",
             (now, event_type, actor, ref_id, payload_json),
         )
+        if after_commit is None:
+            self.export_event(now, event_type, actor, ref_id, payload)
+        else:
+            after_commit.append(lambda: self.export_event(now, event_type, actor, ref_id, payload))
+
+    def export_event(self, now, event_type, actor, ref_id, payload) -> None:
         self.events_path.parent.mkdir(parents=True, exist_ok=True)
         with self.events_path.open("a", encoding="utf-8") as handle:
             handle.write(

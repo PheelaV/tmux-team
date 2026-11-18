@@ -11,6 +11,7 @@ if TYPE_CHECKING:
 @dataclass(frozen=True)
 class TeamPolicy:
     mode: str = "strict"
+    hierarchy: bool = False
 
 
 @dataclass(frozen=True)
@@ -27,6 +28,7 @@ class RolePolicy:
     can_bind_app_server: bool = False
     can_approve_stable: bool = False
     can_sleep: bool = False
+    reports_to: str | None = None
 
 
 @dataclass(frozen=True)
@@ -64,7 +66,8 @@ def parse_team_policy(team_data: Mapping[str, Any]) -> TeamPolicy:
     if team_data.get("policy_permissive") is True or team_data.get("policy_breakglass") is True:
         mode = "permissive"
 
-    return TeamPolicy(mode=normalize_policy_mode(mode))
+    hierarchy = _boolean(raw_policy, "hierarchy") if isinstance(raw_policy, Mapping) else False
+    return TeamPolicy(mode=normalize_policy_mode(mode), hierarchy=hierarchy)
 
 
 def parse_role_policy(raw_policy: Any) -> RolePolicy:
@@ -74,6 +77,7 @@ def parse_role_policy(raw_policy: Any) -> RolePolicy:
         raise ValueError("role policy must be a TOML table")
 
     return RolePolicy(
+        reports_to=raw_policy.get("reports_to"),
         can_send_as=_string_tuple(raw_policy, "can_send_as"),
         can_send_to=_string_tuple(raw_policy, "can_send_to"),
         can_notify=_string_tuple(raw_policy, "can_notify"),
@@ -89,9 +93,32 @@ def parse_role_policy(raw_policy: Any) -> RolePolicy:
     )
 
 
+def supervisor(config: TeamConfig, role: str) -> str | None:
+    if role == "orchestrator":
+        return None
+    return config.roles[role].policy.reports_to or "orchestrator"
+
+
+def validate_hierarchy(config: TeamConfig) -> None:
+    if not config.policy.hierarchy:
+        return
+    if "orchestrator" not in config.roles or config.roles["orchestrator"].policy.reports_to:
+        raise ValueError("The hierarchy requires an orchestrator root")
+    for role in config.roles:
+        seen = set()
+        parent = role
+        while parent is not None:
+            if not isinstance(parent, str) or parent not in config.roles or parent in seen:
+                raise ValueError(f"Invalid reporting line for {role!r}: {parent!r}")
+            seen.add(parent)
+            parent = supervisor(config, parent)
+
+
 def authorize(config: TeamConfig, context: PolicyContext, action: str, **resource: str) -> None:
     mode = normalize_policy_mode(context.mode)
     actor = _normalized_actor(context.actor)
+    if actor is None and config.policy.hierarchy and mode == "strict":
+        raise PolicyError("Hierarchy needs an explicit actor or a bound role")
     if mode == "permissive" or actor is None or actor == "operator":
         return
 
@@ -105,7 +132,16 @@ def authorize(config: TeamConfig, context: PolicyContext, action: str, **resourc
         recipient = resource.get("recipient")
         if not _role_matches(sender, actor, policy.can_send_as):
             raise PolicyError(f"actor {actor!r} is not authorized to send as {sender!r}")
-        if policy.can_send_to and recipient is not None and not _matches(recipient, policy.can_send_to):
+        if config.policy.hierarchy:
+            if recipient not in config.roles:
+                raise PolicyError(f"Unknown recipient {recipient!r}")
+            if recipient in (actor, supervisor(config, actor)) or supervisor(config, recipient) == actor:
+                return
+        if (
+            (config.policy.hierarchy or policy.can_send_to)
+            and recipient is not None
+            and not _matches(recipient, policy.can_send_to)
+        ):
             raise PolicyError(f"actor {actor!r} is not authorized to send to {recipient!r}")
         return
 

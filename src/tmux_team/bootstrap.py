@@ -32,6 +32,7 @@ from .config import (
     resolve_runtime_dir,
     role_scratchpad_path,
 )
+from .service import TeamService
 from .store import Store
 
 ROLE_CONTRACT_VERSION = "2026-11-18.1"
@@ -937,10 +938,11 @@ def send_initial_goal(config_path: Path, goal: str) -> None:
             priority="normal",
             summary="initial team goal",
             body=goal,
+            wake_method="auto",
         )
-        ok, details = store.notify_role(conn, "orchestrator", "auto")
-        if not ok:
-            raise BootstrapError(f"initial goal queued as {message.id}, but role wake failed: {details}")
+        result = TeamService(store).deliver_wake(conn, message.id, actor="operator", initial=True)
+        if result is not None and not result.ok:
+            raise BootstrapError(f"initial goal queued as {message.id}, but role wake failed: {result.details}")
 
 
 def write_team_config(

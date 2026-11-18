@@ -57,7 +57,10 @@ one-based-index-smoke-test: require-uv
 congestion-smoke-test: require-uv
     {{uv_run}} python scripts/sandbox_demo.py --spawn-session --cleanup-session --session tt-congestion-itest --root /tmp/tmux-team-congestion-itest --force --scenario congestion
 
-integration-test: lint test bootstrap-layout-smoke-test smoke-test one-based-index-smoke-test congestion-smoke-test
+reviewed-delivery-smoke-test: require-uv
+    {{uv_run}} python scripts/reviewed_delivery_smoke.py
+
+integration-test: lint test bootstrap-layout-smoke-test smoke-test one-based-index-smoke-test congestion-smoke-test reviewed-delivery-smoke-test
 
 docker-smoke-test:
     docker build -f Dockerfile.sandbox -t tmux-team-sandbox .
