@@ -35,7 +35,7 @@ Run focused regression tests during implementation, then `just lint`, `just test
 
 The end-to-end scenario delegates a fix, loses and retries a wake, submits a candidate, verifies it in the collector's worktree, sleeps and resumes the team, then restores the conversation from a database backup.
 
-The first follow-up is a small CI adapter once a team uses reviewed tasks. Route a failed check to the owner of the exact SHA. Delivering the same CI event twice should create one actionable item. Consider general task dependencies when a second workflow needs them.
+The first follow-up is a small CI adapter once a team uses reviewed tasks. Route a failed check to the owner of the exact SHA. Delivering the same CI event twice should create one actionable item. Revisit general task dependencies when a second recurring workflow requires someone to release work manually after its prerequisites finish. [Upgrade proposal #35](https://github.com/PheelaV/tmux-team/issues/35)
 
 ## Archive implementation checkpoint
 
