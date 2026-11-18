@@ -20,6 +20,15 @@ All notable user-visible changes should be recorded here. Keep migration notes c
   Switch a running Poolside role to a supported provider before sleeping it. For an already-slept Poolside team,
   retain its snapshot and durable state and use the previous tmux-team version to restore the role for migration.
 
+## 0.5.1 - 2026-07-24
+
+- Fixed native Codex bootstrap preflight so an enabled `tmux-team` Codex plugin satisfies skill availability; the
+  preflight previously recognized only the legacy skill copied directly into `CODEX_HOME/skills`.
+- Removed zero-based pane assumptions from production fallbacks and the deterministic fake-agent workflow. Added an
+  isolated integration test with both `base-index=1` and `pane-base-index=1`.
+- Clarified that Codex must start a new thread after plugin installation and documented commands that verify both the
+  CLI and plugin halves of the installation.
+
 ## 0.5.0 - 2026-07-11
 
 - Added a minimal Codex/ACP runtime adapter boundary while keeping Codex as the default built-in runtime.

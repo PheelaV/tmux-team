@@ -50,10 +50,14 @@ bootstrap-layout-smoke-test: require-uv
 smoke-test: require-uv
     {{uv_run}} python scripts/sandbox_demo.py --spawn-session --cleanup-session --session tt-itest --root /tmp/tmux-team-itest --force
 
+one-based-index-smoke-test: require-uv
+    {{uv_run}} python scripts/bootstrap_layout_smoke.py --one-based-tmux --session tt-one-based-layout-itest --root /tmp/tmux-team-one-based-layout-itest --force
+    {{uv_run}} python scripts/sandbox_demo.py --spawn-session --cleanup-session --one-based-tmux --session tt-one-based-itest --root /tmp/tmux-team-one-based-itest --force
+
 congestion-smoke-test: require-uv
     {{uv_run}} python scripts/sandbox_demo.py --spawn-session --cleanup-session --session tt-congestion-itest --root /tmp/tmux-team-congestion-itest --force --scenario congestion
 
-integration-test: lint test bootstrap-layout-smoke-test smoke-test congestion-smoke-test
+integration-test: lint test bootstrap-layout-smoke-test smoke-test one-based-index-smoke-test congestion-smoke-test
 
 docker-smoke-test:
     docker build -f Dockerfile.sandbox -t tmux-team-sandbox .
