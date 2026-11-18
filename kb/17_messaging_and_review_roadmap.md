@@ -4,7 +4,7 @@ The first milestone targets 0.6.0. The second adds optional reporting lines and 
 
 ## 0.6.0 · Messaging and recovery
 
-- [ ] **1. Reconstruct the message history from a database backup.** Keep every envelope, and store identical letters once.
+- [x] **1. Reconstruct the message history from a database backup.** Keep every envelope, and store identical letters once.
   - Store immutable body bytes by content hash in SQLite. Each recipient keeps an independent message ID, state, sender, priority, timestamps, reply links, and completion record. Replies carry their own text. Compress a body when the saving warrants it.
   - Backfill file-backed messages incrementally and make interruption and rerun safe. Report missing originals by message ID. Use one body reader for the CLI, MCP, and reply detection. Maintain readable file paths for existing callers.
   - Restore an online backup in a different directory without the original Markdown files. Check exact bytes for empty bodies, Unicode, line endings, repeated broadcasts and completion replies. Verify links, state, and distinct deliveries. Exercise concurrent senders and an interrupted import.
@@ -36,6 +36,20 @@ Run focused regression tests during implementation, then `just lint`, `just test
 The end-to-end scenario delegates a fix, loses and retries a wake, submits a candidate, verifies it in the collector's worktree, sleeps and resumes the team, then restores the conversation from a database backup.
 
 The first follow-up is a small CI adapter once a team uses reviewed tasks. Route a failed check to the owner of the exact SHA. Delivering the same CI event twice should create one actionable item. Consider general task dependencies when a second workflow needs them.
+
+## Archive implementation checkpoint
+
+Schema 10 stores immutable message bodies by SHA-256. Payloads of at least 1 KiB use zlib when smaller. The CLI and MCP read archived bodies through the same store. Operators can backfill older messages and verify every digest. Regression tests cover a live database backup restored to a new directory, concurrent senders, reply linkage, corruption, missing originals, and interruption during import. [Archive tests](../tests/test_message_archive.py) · [Operator instructions](../docs/receiving-and-hooks.md#backing-up-message-history)
+
+A local synthetic measurement used 200 deliveries per fresh database and one warm read of every message, with compatibility files present. Database size includes envelope metadata and SQLite pages after a WAL checkpoint. Payload bytes count only the archived body data. Markdown compatibility files and JSONL exports consume additional disk space.
+
+| Workload | Distinct bodies | Payload bytes | Database bytes | Read 200 messages |
+| --- | ---: | ---: | ---: | ---: |
+| Same 4 KiB body sent 200 times | 1 | 2,406 | 249,856 | 4.3 ms |
+| Short distinct verification messages | 200 | 20,490 | 307,200 | 2.7 ms |
+| Same 4 KiB base with a different revision suffix | 200 | 485,293 | 1,085,440 | 4.7 ms |
+
+The base body comprised 64 newline-separated hexadecimal hashes. The revision workload shows the upper pressure from repeated near-copies. Measure how often real teams send those before implementing delta packing. The next implementation task is atomic completion and reply creation.
 
 ## Design references
 

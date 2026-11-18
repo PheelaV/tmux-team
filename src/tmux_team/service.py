@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import sqlite3
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
 from .extensions.runner import HookRunner
@@ -297,7 +296,7 @@ class TeamService:
         sender = str(row["sender"])
         if sender not in self.store.config.roles:
             return CompleteMessageResult(message=row, reply_skipped=f"sender {sender!r} is not a managed role")
-        if is_completion_reply(row):
+        if is_completion_reply(self.store, conn, row):
             return CompleteMessageResult(message=row, reply_skipped="message is already a completion reply")
 
         reply_summary = f"{role} completed: {row['summary']}"
@@ -393,14 +392,14 @@ def optional_str(value: Any) -> str | None:
     return text or None
 
 
-def is_completion_reply(row: sqlite3.Row) -> bool:
+def is_completion_reply(store: Store, conn: sqlite3.Connection, row: sqlite3.Row) -> bool:
     try:
         if row["message_kind"] == "completion_notice":
             return True
     except (IndexError, KeyError):
         pass
     try:
-        body = Path(str(row["body_path"])).read_text(encoding="utf-8")
+        body = store.read_message_body(conn, row)
     except OSError:
         return " completed: " in str(row["summary"])
     return body.startswith("Completed message: ") and "\nOriginal summary: " in body

@@ -6,6 +6,8 @@ import shlex
 import shutil
 import sqlite3
 import subprocess
+import tempfile
+import time
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -15,6 +17,7 @@ from typing import Any
 from .acp_tui import ACPControlError, send_control_request
 from .app_server import AppServerError, submit_app_server_wake
 from .config import RoleConfig, TeamConfig
+from .message_bodies import archived_body, store_body
 
 ROLE_STATES = ("active", "paused", "draining", "retired", "failed")
 MESSAGE_ACTIVE_STATES = ("queued", "notified", "retrying")
@@ -38,7 +41,7 @@ OBLIGATION_STATES = OBLIGATION_VISIBLE_STATES + ("done", "failed", "cancelled")
 TODO_STATES = ("open", "done", "superseded")
 WATCHDOG_RUNNER_STATES = ("running", "paused", "stopped", "failed")
 PRIORITY_ORDER = {"urgent": 0, "high": 1, "normal": 2, "low": 3}
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 
 @dataclass(frozen=True)
@@ -79,10 +82,24 @@ class Store:
         self.messages_dir.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(self.db_path)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys = ON")
-        conn.execute("PRAGMA journal_mode = WAL")
-        self.init_schema(conn)
-        self.sync_roles(conn, self.config.roles.values())
+        try:
+            conn.execute("PRAGMA foreign_keys = ON")
+            # Simultaneous first opens can return SQLITE_BUSY immediately while enabling WAL.
+            deadline = time.monotonic() + 5
+            while True:
+                try:
+                    conn.execute("PRAGMA journal_mode = WAL").fetchone()
+                    break
+                except sqlite3.OperationalError as exc:
+                    if exc.sqlite_errorcode != sqlite3.SQLITE_BUSY or time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.05)
+            self.init_schema(conn)
+            conn.execute("BEGIN IMMEDIATE")
+            self.sync_roles(conn, self.config.roles.values())
+        except BaseException:
+            conn.close()
+            raise
         return conn
 
     def init_schema(self, conn: sqlite3.Connection) -> None:
@@ -102,6 +119,12 @@ class Store:
               updated_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS message_bodies (
+              digest TEXT PRIMARY KEY,
+              codec TEXT NOT NULL CHECK(codec IN ('raw', 'zlib')),
+              data BLOB NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS messages (
               id TEXT PRIMARY KEY,
               sender TEXT NOT NULL,
@@ -109,6 +132,7 @@ class Store:
               priority TEXT NOT NULL,
               summary TEXT NOT NULL,
               body_path TEXT NOT NULL,
+              body_hash TEXT REFERENCES message_bodies(digest),
               state TEXT NOT NULL,
               attempts INTEGER NOT NULL DEFAULT 0,
               created_at TEXT NOT NULL,
@@ -233,6 +257,8 @@ class Store:
               ON watchdog_runners(state, updated_at);
             """
         )
+        conn.execute("BEGIN IMMEDIATE")
+        self._ensure_column(conn, "messages", "body_hash", "TEXT REFERENCES message_bodies(digest)")
         self._ensure_column(conn, "messages", "correlation_key", "TEXT")
         self._ensure_column(conn, "messages", "related_to", "TEXT")
         self._ensure_column(conn, "messages", "supersedes", "TEXT")
@@ -319,14 +345,16 @@ class Store:
         now = utc_now()
         message_id = new_message_id()
         body_path = self.messages_dir / f"{message_id}.md"
-        body_path.write_text(body, encoding="utf-8")
+        body_bytes = body.encode("utf-8")
+        body_path.write_bytes(body_bytes)
+        digest = store_body(conn, body_bytes)
         conn.execute(
             """
             INSERT INTO messages(
-              id, sender, recipient, priority, summary, body_path, state, created_at, updated_at,
+              id, sender, recipient, priority, summary, body_path, body_hash, state, created_at, updated_at,
               correlation_key, related_to, supersedes, message_kind
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 message_id,
@@ -335,6 +363,7 @@ class Store:
                 normalize_priority(priority),
                 summary,
                 str(body_path),
+                digest,
                 state,
                 now,
                 now,
@@ -376,6 +405,26 @@ class Store:
             empty_to_none(supersedes),
             normalize_message_kind(message_kind),
         )
+
+    def message_body_path(self, row: sqlite3.Row) -> Path:
+        if row["body_hash"] is None:
+            return Path(row["body_path"])
+        return self.messages_dir / Path(row["body_path"]).name
+
+    def read_message_body(self, conn: sqlite3.Connection, row: sqlite3.Row) -> str:
+        path = self.message_body_path(row)
+        if row["body_hash"] is None:
+            return path.read_text(encoding="utf-8")
+        body = archived_body(conn, row["body_hash"])
+        if not path.exists():
+            with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
+                temporary = Path(handle.name)
+            try:
+                temporary.write_bytes(body)
+                temporary.replace(path)
+            finally:
+                temporary.unlink(missing_ok=True)
+        return body.decode("utf-8")
 
     def get_role(self, conn: sqlite3.Connection, role: str) -> sqlite3.Row | None:
         return conn.execute("SELECT * FROM roles WHERE name = ?", (role,)).fetchone()

@@ -68,6 +68,7 @@ from .display import (
 from .extensions.manifest import ExtensionError, inspect_extensions
 from .extensions.runner import HookDenied, HookError
 from .lifecycle import LifecycleError, resume_team, sleep_team
+from .message_bodies import backfill_bodies, verify_bodies
 from .policy import PolicyContext, authorize, normalize_policy_mode
 from .runtime_switch import (
     RuntimeSwitchError,
@@ -140,6 +141,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         with closing(store.connect()) as conn:
             if args.command == "config":
                 return cmd_config(args, config)
+            if args.command == "archive":
+                if args.archive_command == "backfill":
+                    imported, failures = backfill_bodies(conn)
+                    print(f"imported {imported} message bodies")
+                else:
+                    failures = verify_bodies(conn)
+                    if not failures:
+                        print("message archive verified")
+                for failure in failures:
+                    print(failure, file=sys.stderr)
+                return 2 if failures else 0
             if args.command == "status":
                 return cmd_status(args, store, conn)
             if args.command == "dashboard":
@@ -260,6 +272,11 @@ def build_parser() -> argparse.ArgumentParser:
     config = subparsers.add_parser("config", help="Inspect loaded config")
     config_sub = config.add_subparsers(dest="config_command", required=True)
     config_sub.add_parser("show", help="Show resolved config")
+
+    archive = subparsers.add_parser("archive", help="Maintain the SQLite message archive")
+    archive_sub = archive.add_subparsers(dest="archive_command", required=True)
+    archive_sub.add_parser("backfill", help="Import historical file-backed message bodies")
+    archive_sub.add_parser("verify", help="Verify that all message bodies can be reconstructed from SQLite")
 
     status = subparsers.add_parser("status", help="Show roles and queue counts")
     status.add_argument("--verbose", action="store_true", help="Show active message summaries per role")
@@ -1235,6 +1252,9 @@ def infer_role_from_tmux_pane(config) -> str | None:
 
 
 def authorize_cli_command(args: argparse.Namespace, config, policy_context: PolicyContext) -> None:
+    if args.command == "archive":
+        authorize(config, policy_context, "archive.maintain")
+        return
     if args.command == "send":
         authorize(
             config,
@@ -1859,7 +1879,7 @@ def cmd_inbox(args: argparse.Namespace, service: TeamService, conn) -> int:
             return 1
         if args.auto_ack:
             row = service.ack_message(conn, args.role, row["id"], actor=args.actor)
-        print_message(row, include_body=True)
+        print_message(row, service.store.message_body_path(row), service.store.read_message_body(conn, row))
         return 0
 
     if args.inbox_command == "list":
@@ -3412,17 +3432,16 @@ def format_watchdog_finding(finding: dict[str, str]) -> str:
     )
 
 
-def print_message(row, include_body: bool = False) -> None:
+def print_message(row, body_path: Path, body: str) -> None:
     print(f"id: {row['id']}")
     print(f"from: {row['sender']}")
     print(f"to: {row['recipient']}")
     print(f"priority: {row['priority']}")
     print(f"state: {row['state']}")
     print(f"summary: {row['summary']}")
-    print(f"body: {row['body_path']}")
-    if include_body:
-        print("")
-        print(Path(row["body_path"]).read_text(encoding="utf-8"))
+    print(f"body: {body_path}")
+    print("")
+    print(body)
 
 
 def message_one_line(row) -> str:

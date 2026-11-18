@@ -4,7 +4,6 @@ import argparse
 import json
 import sys
 from contextlib import closing
-from pathlib import Path
 from typing import Any, TextIO
 
 from . import __version__
@@ -163,7 +162,7 @@ def team_inbox_next(service: TeamService, conn: Any, args: dict[str, Any]) -> di
         return {"role": role, "message": None, "pending": service.store.pending_count(conn, role)}
     return {
         "role": role,
-        "message": message_dict(row, include_body=include_body),
+        "message": message_dict(service.store, conn, row, include_body=include_body),
         "pending": service.store.pending_count(conn, role),
     }
 
@@ -172,7 +171,7 @@ def team_ack(service: TeamService, conn: Any, args: dict[str, Any]) -> dict[str,
     role = required_str(args, "role")
     message_id = required_str(args, "message_id")
     row = service.ack_message(conn, role, message_id, actor=role)
-    return {"message": message_dict(row)}
+    return {"message": message_dict(service.store, conn, row)}
 
 
 def team_complete(service: TeamService, conn: Any, args: dict[str, Any]) -> dict[str, Any]:
@@ -192,10 +191,10 @@ def team_complete(service: TeamService, conn: Any, args: dict[str, Any]) -> dict
         reply_wake=reply_wake,
         actor=role,
     )
-    result: dict[str, Any] = {"message": message_dict(completed.message)}
+    result: dict[str, Any] = {"message": message_dict(service.store, conn, completed.message)}
     if completed.reply is not None:
         row = conn.execute("SELECT * FROM messages WHERE id = ?", (completed.reply.message.id,)).fetchone()
-        result["reply"] = message_dict(row, include_body=True)
+        result["reply"] = message_dict(service.store, conn, row, include_body=True)
         if completed.reply.notification is not None:
             result["reply_notification"] = {
                 "ok": completed.reply.notification.ok,
@@ -230,7 +229,7 @@ def team_send(service: TeamService, conn: Any, args: dict[str, Any]) -> dict[str
         actor=sender,
     )
     row = conn.execute("SELECT * FROM messages WHERE id = ?", (sent.message.id,)).fetchone()
-    result: dict[str, Any] = {"message": message_dict(row), "blocked": sent.blocked}
+    result: dict[str, Any] = {"message": message_dict(service.store, conn, row), "blocked": sent.blocked}
 
     if sent.notification is not None:
         result["notification"] = {
@@ -288,14 +287,15 @@ def role_status_dict(store: Store, conn: Any, row: Any, counts: dict[str, int]) 
     return result
 
 
-def message_dict(row: Any, *, include_body: bool = False) -> dict[str, Any]:
+def message_dict(store: Store, conn: Any, row: Any, *, include_body: bool = False) -> dict[str, Any]:
+    body_path = store.message_body_path(row)
     result = {
         "id": row["id"],
         "sender": row["sender"],
         "recipient": row["recipient"],
         "priority": row["priority"],
         "summary": row["summary"],
-        "body_path": row["body_path"],
+        "body_path": str(body_path),
         "state": row["state"],
         "attempts": row["attempts"],
         "created_at": row["created_at"],
@@ -308,7 +308,9 @@ def message_dict(row: Any, *, include_body: bool = False) -> dict[str, Any]:
         "result_summary": row["result_summary"],
     }
     if include_body:
-        result["body"] = Path(row["body_path"]).read_text(encoding="utf-8")
+        result["body"] = store.read_message_body(conn, row)
+    elif row["body_hash"] and not body_path.exists():
+        store.read_message_body(conn, row)
     return result
 
 

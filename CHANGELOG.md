@@ -4,6 +4,9 @@ All notable user-visible changes should be recorded here. Keep migration notes c
 
 ## Unreleased
 
+- New deliveries store deduplicated, checksummed message bodies in SQLite. When upgrading an existing team,
+  back up the runtime first, then run `tmux-team archive backfill` and `tmux-team archive verify`
+  before relying on a database-only message backup. See [message backups](docs/receiving-and-hooks.md#backing-up-message-history).
 - Native Codex now uses a private Unix socket by default. Existing loopback WebSocket bindings still work with Codex 0.170.0.
   Bootstrap verifies each role's startup thread. Normal wakes queue and urgent wakes start or steer a turn.
 - Native resume verifies every saved thread before reactivating roles and sending recovery wakes. Codex restores the

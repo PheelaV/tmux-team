@@ -129,6 +129,8 @@ tmux-team broadcast --notice --summary "Policy updated" --body "Read current ope
 
 ## Inbox Work Loop
 
+Operators can run `tmux-team archive backfill` to import legacy message files, then `tmux-team archive verify` to check every stored body. See [backing up message history](receiving-and-hooks.md#backing-up-message-history).
+
 Roles process inbox work one message at a time.
 
 ```bash

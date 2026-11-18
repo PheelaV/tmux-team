@@ -44,6 +44,21 @@ urgent -> high -> normal -> low
 
 Messages blocked by role state, such as `blocked_by_role_paused`, are recorded but not claimable.
 
+## Backing up message history
+
+New deliveries store their UTF-8 body in SQLite. Identical bodies share one content hash. Large bodies use compression when it saves space. Message IDs, recipient state and reply links stay independent. The CLI still prints a readable Markdown path for existing integrations.
+
+Before opening an older team with the new CLI, take a backup of its runtime directory with the team stopped. Schema version 10 introduces the body archive. To import existing file-backed messages, run these commands from the operator session:
+
+```bash
+tmux-team archive backfill
+tmux-team archive verify
+```
+
+Backfill commits each imported body and can be rerun after interruption. If a legacy file is missing, the command reports its message ID and path. Restore the file and rerun both commands. Verification exits successfully when every message has a SQLite body with the expected checksum.
+
+Once verification passes, a consistent SQLite backup contains the inbox history including message bodies. Use the SQLite online backup API or the sqlite3 shell's `.backup` command for a live database. Run verification on the restored database. A body read recreates a missing Markdown copy in the restored runtime directory. Back up team configuration, role scratchpads, and sleep snapshots separately for a full team restore.
+
 ## Wake-Up
 
 Non-app-server roles have two tmux notification modes, but only one should be considered safe by default.
@@ -232,7 +247,7 @@ tmux-team milestone list --since -4h
 
 By default, non-orchestrator roles do not write milestones. They complete their inbox message with evidence; the orchestrator records a milestone only if the result is important enough for the operator timeline. Use `--subject-role` for role-scoped events and `--team` for team-wide events so dashboard filtering can distinguish writer from subject.
 
-The task body is not pasted into the pane or into tmux history. It remains in the durable message body file until the agent claims it.
+The agent reads the task body through the durable inbox after it claims the message.
 
 ## Role Permissions
 
