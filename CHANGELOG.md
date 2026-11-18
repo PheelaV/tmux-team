@@ -4,6 +4,7 @@ All notable user-visible changes should be recorded here. Keep migration notes c
 
 ## Unreleased
 
+- `tmux-team trace <message-id>` shows task events, linked replies, and individual wake attempts, with JSON output available. Schema 12 preserves new attempts and their failure codes through retries. [Tracing a message](docs/cli-reference.md#tracing-a-message)
 - Completion and a requested linked reply now commit together. Matching retries return the saved result. Delivery-enabled watchdogs retry failed structured wakes and report aged unclaimed work.
 - Teams can enable reporting lines with `team.policy.hierarchy` and configure a role's `reports_to` and peer destinations. Native resume preserves role and team policies.
 - A sender can designate a reviewer and acceptance criterion. The assignee submits a candidate hash, and the reviewer records a verdict and evidence for that revision. See [reviewed work](docs/cli-reference.md#reviewed-work).

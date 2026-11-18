@@ -16,6 +16,10 @@ class ACPControlError(RuntimeError):
     pass
 
 
+class ACPSessionMismatch(ACPControlError):
+    pass
+
+
 def control_socket_path(runtime_dir: Path, role: str) -> Path:
     return runtime_dir / "acp" / f"{role}.sock"
 
@@ -71,7 +75,7 @@ def send_control_request(
         raise ACPControlError(str(error or "ACP TUI control request failed"))
     session_id = payload.get("sessionId")
     if session_id is not None and response.get("sessionId") != session_id:
-        raise ACPControlError(f"ACP session mismatch: expected {session_id!r}, got {response.get('sessionId')!r}")
+        raise ACPSessionMismatch(f"ACP session mismatch: expected {session_id!r}, got {response.get('sessionId')!r}")
     return response
 
 

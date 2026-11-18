@@ -93,6 +93,29 @@ The live dashboard has two pages. The work/supervision page shows active work, o
 
 The live dashboard supports `r` refresh, modal `h` help, `escape` team overview, `f` filter to the focused role row, `1`-`9` and `0` role shortcuts, `[`/`]` page switching, `v` concise/verbose item mode, and direct jumps from the full `Ctrl-P` key menu. Sections are independently scrollable; the top alert panel shows recent pressure while the alert-history section keeps the longer bounded list. Use inbox, obligations, milestones, and memory commands to mutate durable state.
 
+## Tracing a message
+
+Use the ID returned by `send` to inspect one handoff. Trace follows the same read permissions as the recipient's inbox list. It opens a read-only SQLite snapshot, including when pointed at a restored database.
+
+```bash
+tmux-team trace <message-id>
+tmux-team trace <message-id> --json
+```
+
+The task events show claims, acknowledgements, completion, and any review decisions. A completion receipt includes the linked reply ID, which has its own trace. The wake list shows which attempts this message triggered, the transport, timestamps, failure codes, and any provider response. One wake can alert a role to several queued items. Look for a claim or acknowledgement in the task events to establish that a role picked up the particular item.
+
+For example, `#1 notify_failed` with `binding_missing`, followed by `#2 submitted`, means the runtime accepted the second wake after the role acquired a binding. A `timeout` records what the sender observed. The runtime may already have accepted the wake. An unfinished attempt appears as `in_progress` while its retry lease is active, then as `outcome_unknown` if no result was recorded. Quiet tasks have no attempts.
+
+Schema 12 records new attempts as they happen. On older histories, trace reports how many attempts have only an aggregate count when that count is available. Manual role-wide notifications stay in the role history. Run the following query against the runtime database to count recurring failures across messages.
+
+```sql
+SELECT role, method, failure_code, COUNT(*) AS failures
+FROM notifications
+WHERE attempt IS NOT NULL AND failure_code IS NOT NULL
+GROUP BY role, method, failure_code
+ORDER BY failures DESC;
+```
+
 ## Messages And Routing
 
 Use `send` for one durable message to one role. The body is stored in the runtime store; wake delivery does not type into the pane.

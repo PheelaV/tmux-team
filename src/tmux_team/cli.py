@@ -98,6 +98,7 @@ from .store import (
     parse_utc_datetime,
     pending_count_from_state_counts,
 )
+from .trace import format_message_trace, message_trace
 from .watchdog_runner import (
     responsible_role,
     watchdog_layout_command,
@@ -141,6 +142,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     store = Store(config)
     try:
+        if args.command == "trace":
+            trace = message_trace(store, policy_context, args.message_id)
+            print(json_dumps(trace) if args.json else format_message_trace(trace))
+            return 0
         with closing(store.connect()) as conn:
             if args.command == "config":
                 return cmd_config(args, config)
@@ -293,6 +298,10 @@ def build_parser() -> argparse.ArgumentParser:
     archive_sub = archive.add_subparsers(dest="archive_command", required=True)
     archive_sub.add_parser("backfill", help="Import historical file-backed message bodies")
     archive_sub.add_parser("verify", help="Verify that all message bodies can be reconstructed from SQLite")
+
+    trace = subparsers.add_parser("trace", help="Show one message's lifecycle and wake attempts")
+    trace.add_argument("message_id")
+    trace.add_argument("--json", action="store_true", help="Print the trace as JSON")
 
     status = subparsers.add_parser("status", help="Show roles and queue counts")
     status.add_argument("--verbose", action="store_true", help="Show active message summaries per role")

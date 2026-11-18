@@ -281,7 +281,7 @@ def collect_dashboard_snapshot(
         SELECT role, method, state, details, created_at
         FROM notifications
         WHERE {notification_where}
-        ORDER BY id DESC
+        ORDER BY created_at DESC, id DESC
         LIMIT ?
         """,
         notification_params,

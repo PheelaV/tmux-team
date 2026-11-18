@@ -175,6 +175,13 @@ can_send_to=["reviewer"]
                     )
                     self.assertEqual(self.store.claim_next(db, "worker", 60)["id"], message_id)
                     self.assertIsNone(self.store.claim_next(db, "worker", 60))
+                    trace = json.loads(self.cli("worker", "trace", message_id, "--json"))
+                    failed, submitted = trace["wake_attempts"]
+                    self.assertEqual((failed["attempt"], failed["failure_code"]), (1, "binding_missing"))
+                    self.assertEqual(
+                        (submitted["attempt"], submitted["outcome"], submitted["method"]), (2, "submitted", method)
+                    )
+                    self.assertIn("worker-thread" if method == "app-server-turn" else "saved", submitted["details"])
 
     def test_watchdog_retries_own_alert_without_multiplying_tasks(self):
         sent = self.task()
@@ -201,13 +208,125 @@ can_send_to=["reviewer"]
     def test_interrupted_external_delivery_retries_after_lease(self):
         with patch.object(Store, "notify_role", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
             self.task()
+        message_id = self.conn.execute("SELECT id FROM messages").fetchone()[0]
+
+        def first_attempt():
+            return json.loads(self.cli("worker", "trace", message_id, "--json"))["wake_attempts"][0]
+
+        self.assertEqual(first_attempt()["outcome"], "in_progress")
+        self.assertEqual(first_attempt()["method"], "app-server-turn")
         self.assertEqual(self.conn.execute("SELECT attempts FROM wake_requests").fetchone()[0], 1)
         self.conn.execute("UPDATE wake_requests SET due='2000'")
         self.conn.commit()
+        self.assertEqual(first_attempt()["outcome"], "outcome_unknown")
+        self.assertIsNone(first_attempt()["finished_at"])
         with patch.object(Store, "notify_role", return_value=(True, "received")):
             self.operator.retry_wakes(self.conn, None)
         self.assertEqual(self.conn.execute("SELECT count(*) FROM messages").fetchone()[0], 1)
         self.assertEqual(self.conn.execute("SELECT attempts FROM wake_requests").fetchone()[0], 2)
+        self.assertEqual(first_attempt()["outcome"], "outcome_unknown")
+
+    def test_trace_separates_overlapping_messages_and_keeps_failures_after_recovery(self):
+        first, second = (self.task().message.id for _ in range(2))
+        with FakeAppServer() as server, patch("socket.create_connection", server.create_connection):
+            self.store.bind_role_app_server(self.conn, "worker", server.endpoint, "worker-thread")
+            self.conn.execute("UPDATE wake_requests SET due='2000'")
+            self.conn.commit()
+            self.operator.deliver_wake(self.conn, first)
+            with patch("tmux_team.store.submit_app_server_wake", side_effect=TimeoutError("response lost")):
+                self.operator.deliver_wake(self.conn, second)
+            self.conn.execute("UPDATE wake_requests SET due='2000' WHERE message_id=?", (second,))
+            self.conn.commit()
+            self.operator.retry_wakes(self.conn, "worker")
+
+        for _ in range(2):
+            self.store.claim_next(self.conn, "worker", 60)
+        for message_id, failures in (
+            (first, ["binding_missing", None]),
+            (second, ["binding_missing", "timeout", None]),
+        ):
+            self.cli("worker", "inbox", "ack", message_id)
+            self.cli(
+                "worker",
+                "inbox",
+                "complete",
+                message_id,
+                "--summary",
+                "verified",
+                "--reply-to-sender",
+                "--reply-no-notify",
+            )
+            trace = json.loads(self.cli("orchestrator", "trace", message_id, "--json"))
+            attempts = trace["wake_attempts"]
+            self.assertEqual([a["failure_code"] for a in attempts], failures)
+            self.assertEqual([a["attempt"] for a in attempts], list(range(1, len(failures) + 1)))
+            self.assertTrue(all(a["started_at"] <= a["finished_at"] for a in attempts))
+            self.assertEqual(attempts[-1]["outcome"], "submitted")
+            self.assertIsNone(trace["wake_request"]["last_error"])
+            self.assertEqual(
+                [event["type"] for event in trace["events"]],
+                ["message.created", "message.claimed", "message.acknowledged", "message.completed"],
+            )
+            self.assertIn(trace["completion"]["reply_id"], self.cli("worker", "trace", message_id))
+        self.assertEqual(
+            self.conn.execute("SELECT COUNT(*) FROM notifications WHERE failure_code='timeout'").fetchone()[0], 1
+        )
+        self.assertIn("not authorized", self.cli("peer", "trace", first, ok=False))
+        self.assertIn("Unknown message", self.cli("operator", "trace", "missing", ok=False))
+
+    def test_late_attempt_finishes_under_its_own_number(self):
+        with FakeAppServer() as server, patch("socket.create_connection", server.create_connection):
+            self.store.bind_role_app_server(self.conn, "worker", server.endpoint, "worker-thread")
+
+            def late_timeout(**kwargs):
+                with closing(self.store.connect()) as db:
+                    db.execute("UPDATE wake_requests SET due='2000'")
+                    db.commit()
+                    with patch("tmux_team.store.submit_app_server_wake", submit_app_server_wake):
+                        self.operator.retry_wakes(db, "worker")
+                raise TimeoutError("first attempt timed out")
+
+            with patch("tmux_team.store.submit_app_server_wake", side_effect=late_timeout):
+                message_id = self.task().message.id
+        trace = json.loads(self.cli("worker", "trace", message_id, "--json"))
+        first, second = trace["wake_attempts"]
+        self.assertEqual(
+            (first["attempt"], first["failure_code"], second["attempt"], second["outcome"]),
+            (1, "timeout", 2, "submitted"),
+        )
+        self.assertGreaterEqual(first["finished_at"], second["finished_at"])
+        self.assertIsNone(trace["wake_request"]["due"])
+        self.assertIsNone(trace["wake_request"]["last_error"])
+
+    def test_legacy_trace_is_read_only_and_migration_preserves_unknown_history(self):
+        message_id = self.task().message.id
+        self.conn.execute("UPDATE notifications SET message_id=NULL")
+        self.conn.execute("DROP INDEX idx_notification_attempt")
+        for field in ("attempt", "started_at", "failure_code"):
+            self.conn.execute(f"ALTER TABLE notifications DROP COLUMN {field}")
+        self.conn.execute("PRAGMA user_version=11")
+        self.conn.commit()
+        version = self.conn.execute("PRAGMA data_version").fetchone()[0]
+        legacy = json.loads(self.cli("worker", "trace", message_id, "--json"))
+        self.assertEqual(legacy["wake_attempts"], [])
+        self.assertEqual(legacy["untraced_attempts"], 1)
+        self.assertIn("1 earlier attempt", self.cli("worker", "trace", message_id))
+        self.assertEqual(self.conn.execute("PRAGMA user_version").fetchone()[0], 11)
+        self.assertEqual(self.conn.execute("PRAGMA data_version").fetchone()[0], version)
+        with closing(self.store.connect()) as db:
+            db.execute("UPDATE wake_requests SET due='2000'")
+            db.commit()
+            self.operator.retry_wakes(db, "worker")
+        upgraded = json.loads(self.cli("worker", "trace", message_id, "--json"))
+        self.assertEqual(upgraded["untraced_attempts"], 1)
+        self.assertEqual([a["attempt"] for a in upgraded["wake_attempts"]], [2])
+        quiet = self.task(wake=False).message.id
+        self.assertIn("No recorded attempts", self.cli("worker", "trace", quiet))
+        empty = self.root / "uninitialized"
+        self.assertIn(
+            "No runtime database", self.cli("operator", "--runtime-dir", str(empty), "trace", quiet, ok=False)
+        )
+        self.assertFalse(empty.exists())
 
     def test_lost_response_after_provider_accepts_can_ring_twice_for_one_task(self):
         def lose_response(**arguments):

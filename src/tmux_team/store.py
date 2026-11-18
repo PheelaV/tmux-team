@@ -12,10 +12,11 @@ from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
 
-from .acp_tui import ACPControlError, send_control_request
+from .acp_tui import ACPControlError, ACPSessionMismatch, send_control_request
 from .app_server import AppServerError, submit_app_server_wake
 from .config import RoleConfig, TeamConfig
 from .message_bodies import archived_body, store_body
@@ -42,7 +43,7 @@ OBLIGATION_STATES = OBLIGATION_VISIBLE_STATES + ("done", "failed", "cancelled")
 TODO_STATES = ("open", "done", "superseded")
 WATCHDOG_RUNNER_STATES = ("running", "paused", "stopped", "failed")
 PRIORITY_ORDER = {"urgent": 0, "high": 1, "normal": 2, "low": 3}
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 AfterCommit = list[Callable[[], None]]
 
 
@@ -202,7 +203,10 @@ class Store:
               method TEXT NOT NULL,
               state TEXT NOT NULL,
               details TEXT,
-              created_at TEXT NOT NULL
+              created_at TEXT NOT NULL,
+              attempt INTEGER,
+              started_at TEXT,
+              failure_code TEXT
             );
 
             CREATE INDEX IF NOT EXISTS idx_notifications_role_created
@@ -301,6 +305,11 @@ class Store:
             """
         )
         conn.execute("BEGIN IMMEDIATE")
+        self._ensure_column(conn, "notifications", "attempt", "INTEGER")
+        self._ensure_column(conn, "notifications", "started_at", "TEXT")
+        self._ensure_column(conn, "notifications", "failure_code", "TEXT")
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_notification_attempt ON notifications(message_id, attempt)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_events_ref ON events(ref_id, id)")
         self._ensure_column(conn, "messages", "body_hash", "TEXT REFERENCES message_bodies(digest)")
         self._ensure_column(conn, "messages", "correlation_key", "TEXT")
         self._ensure_column(conn, "messages", "related_to", "TEXT")
@@ -1827,6 +1836,7 @@ class Store:
         *,
         notice_message_id: str | None = None,
         notice_summary: str | None = None,
+        attempt_id: int | None = None,
     ) -> tuple[bool, str]:
         role_row = self.get_role(conn, role)
         if role_row is None:
@@ -1835,8 +1845,15 @@ class Store:
             method = role_notify_method(role_row)
         method = normalize_notify_method(method)
         is_notice = notice_summary is not None
+        if is_notice and notice_message_id is not None:
+            with conn:
+                attempt_id = self.start_notification(conn, notice_message_id, role, method)
+        record = partial(self.record_notification, conn, notice_message_id, role, method, attempt_id=attempt_id)
         pending = self.pending_count(conn, role)
         if pending == 0 and not is_notice:
+            if attempt_id is not None:
+                record("skipped", "no pending messages")
+                conn.commit()
             return True, "no pending messages"
 
         if method == "app-server-turn":
@@ -1851,10 +1868,13 @@ class Store:
                     update_queued=False,
                     event_type="role.notice_sent",
                     event_payload={"message_id": notice_message_id},
+                    attempt_id=attempt_id,
                     success_label="app-server notice",
                     failure_label="app-server notice submission failed",
                 )
-            return self.notify_role_app_server(conn, role, role_row, self.pending_wake_context(conn, role))
+            return self.notify_role_app_server(
+                conn, role, role_row, self.pending_wake_context(conn, role), attempt_id=attempt_id
+            )
 
         if method == "control-socket":
             if is_notice:
@@ -1868,6 +1888,7 @@ class Store:
                     update_queued=False,
                     event_type="role.notice_sent",
                     event_payload={"message_id": notice_message_id},
+                    attempt_id=attempt_id,
                     coalesce_key=f"notice:{notice_message_id}" if notice_message_id else None,
                 )
             wake_context = self.pending_wake_context(conn, role)
@@ -1886,11 +1907,12 @@ class Store:
                 event_payload={"pending": int(wake_context["pending"])},
                 priority="urgent" if int(wake_context.get("urgent_count") or 0) else "normal",
                 coalesce_key="inbox",
+                attempt_id=attempt_id,
             )
 
         pane = role_row["pane"]
         if not pane:
-            self.record_notification(conn, notice_message_id, role, method, "notify_failed", "role has no pane")
+            record("notify_failed", "role has no pane", failure_code="binding_missing")
             conn.commit()
             return False, "role has no pane"
 
@@ -1900,20 +1922,18 @@ class Store:
             else f"[tmux-team] {pending} pending message(s). Run: tmux-team inbox next --role {role}"
         )
         if method not in ("display-message", "send-keys"):
-            self.record_notification(
-                conn, notice_message_id, role, method, "notify_failed", f"unsupported method: {method}"
-            )
+            record("notify_failed", f"unsupported method: {method}", failure_code="unsupported_method")
             conn.commit()
             return False, f"unsupported method: {method}"
         if is_notice and method == "send-keys":
             details = "notice notification does not support method: send-keys"
-            self.record_notification(conn, notice_message_id, role, method, "notify_failed", details)
+            record("notify_failed", details, failure_code="unsupported_method")
             conn.commit()
             return False, details
 
         tmux = shutil.which("tmux")
         if tmux is None:
-            self.record_notification(conn, notice_message_id, role, method, "notify_failed", "tmux not found")
+            record("notify_failed", "tmux not found", failure_code="tmux_unavailable")
             conn.commit()
             return False, "tmux not found"
 
@@ -1925,7 +1945,9 @@ class Store:
                 state = "notify_failed"
                 if pane_details.startswith("notify_deferred:"):
                     state = "notify_deferred"
-                self.record_notification(conn, notice_message_id, role, method, state, pane_details)
+                record(
+                    state, pane_details, failure_code="pane_busy" if state == "notify_deferred" else "pane_unavailable"
+                )
                 event_type = "role.notification_deferred" if state == "notify_deferred" else "role.notification_failed"
                 self.record_event(conn, event_type, "tmux", role, {"method": method, "details": pane_details})
                 conn.commit()
@@ -1941,7 +1963,7 @@ class Store:
         if result.returncode == 0:
             details = text if method == "display-message" else wake_prompt
             if is_notice:
-                self.record_notification(conn, notice_message_id, role, method, "notified", details)
+                record("notified", details)
                 self.record_event(
                     conn, "role.notice_sent", "tmux", role, {"message_id": notice_message_id, "method": method}
                 )
@@ -1955,13 +1977,13 @@ class Store:
                     """,
                     (now, role),
                 )
-                self.record_notification(conn, None, role, method, "notified", details)
+                record("notified", details)
                 self.record_event(conn, "role.notified", "tmux", role, {"pending": pending, "method": method})
             conn.commit()
             return True, details
 
         details = (result.stderr or result.stdout or f"tmux exited {result.returncode}").strip()
-        self.record_notification(conn, notice_message_id, role, method, "notify_failed", details)
+        record("notify_failed", details, failure_code="tmux_error")
         conn.commit()
         return False, details
 
@@ -1971,6 +1993,8 @@ class Store:
         role: str,
         role_row: sqlite3.Row,
         wake_context: dict[str, Any],
+        *,
+        attempt_id: int | None = None,
     ) -> tuple[bool, str]:
         pending = int(wake_context["pending"])
         prompt = self.app_server_wake_prompt(
@@ -1989,6 +2013,7 @@ class Store:
             success_label="app-server wake",
             failure_label="app-server wake submission failed",
             urgent=bool(wake_context.get("urgent_count")),
+            attempt_id=attempt_id,
         )
 
     def notify_role_app_server_prompt(
@@ -2005,11 +2030,13 @@ class Store:
         success_label: str,
         failure_label: str,
         urgent: bool = False,
+        attempt_id: int | None = None,
     ) -> tuple[bool, str]:
+        record = partial(self.record_notification, conn, message_id, role, "app-server-turn", attempt_id=attempt_id)
         settings = self.resolve_role_app_server(conn, role, role_row)
         if settings is None:
             details = "role has no app-server endpoint/thread binding"
-            self.record_notification(conn, message_id, role, "app-server-turn", "notify_failed", details)
+            record("notify_failed", details, failure_code="binding_missing")
             self.record_event(
                 conn,
                 "role.notification_failed",
@@ -2032,7 +2059,7 @@ class Store:
             )
         except (AppServerError, OSError, TimeoutError) as exc:
             details = f"{failure_label}: {exc}"
-            self.record_notification(conn, message_id, role, "app-server-turn", "notify_failed", details)
+            record("notify_failed", details, failure_code=transport_failure_code(exc))
             self.record_event(
                 conn,
                 "role.notification_failed",
@@ -2068,7 +2095,7 @@ class Store:
             },
             sort_keys=True,
         )
-        self.record_notification(conn, message_id, role, "app-server-turn", "submitted", details)
+        record("submitted", details)
         self.record_event(conn, event_type, "app-server", role, payload)
         conn.commit()
         return True, f"{success_label} submitted thread={wake.thread_id} {wake.kind}={wake.submission_id}"
@@ -2115,12 +2142,14 @@ class Store:
         event_payload: dict[str, Any] | None = None,
         priority: str = "normal",
         coalesce_key: str | None = None,
+        attempt_id: int | None = None,
     ) -> tuple[bool, str]:
+        record = partial(self.record_notification, conn, message_id, role, "control-socket", attempt_id=attempt_id)
         socket_path = self.resolve_role_control_socket(role_row)
         session_id = self.resolve_role_acp_session(role_row)
         if socket_path is None or session_id is None:
             details = "role has no complete ACP control-socket and session binding"
-            self.record_notification(conn, message_id, role, "control-socket", "notify_failed", details)
+            record("notify_failed", details, failure_code="binding_missing")
             self.record_event(
                 conn,
                 "role.notification_failed",
@@ -2142,7 +2171,7 @@ class Store:
             response = send_control_request(Path(socket_path), request)
         except ACPControlError as exc:
             details = f"ACP TUI wake submission failed: {exc}"
-            self.record_notification(conn, message_id, role, "control-socket", "notify_failed", details)
+            record("notify_failed", details, failure_code=transport_failure_code(exc))
             self.record_event(
                 conn,
                 "role.notification_failed",
@@ -2172,7 +2201,7 @@ class Store:
         if event_payload:
             payload.update(event_payload)
         details = json.dumps({"socket": socket_path, **payload}, sort_keys=True)
-        self.record_notification(conn, message_id, role, "control-socket", "submitted", details)
+        record("submitted", details)
         self.record_event(conn, event_type, "control-socket", role, payload)
         conn.commit()
         return True, f"ACP TUI wake {response.get('state', 'accepted')} session={response.get('sessionId')}"
@@ -2491,6 +2520,15 @@ class Store:
             rows = rows[-limit:]
         return rows
 
+    def start_notification(self, conn, message_id: str, role: str, method: str, attempt: int | None = None) -> int:
+        started = datetime.now(UTC).isoformat()
+        return conn.execute(
+            """INSERT INTO notifications(message_id,role,method,attempt,state,started_at,created_at)
+               VALUES(?,?,?,COALESCE(?, (SELECT COALESCE(MAX(attempt),0)+1 FROM notifications WHERE message_id=?)),
+                      'attempting',?,?) RETURNING id""",
+            (message_id, role, method, attempt, message_id, started, started),
+        ).fetchone()[0]
+
     def record_notification(
         self,
         conn: sqlite3.Connection,
@@ -2499,13 +2537,24 @@ class Store:
         method: str,
         state: str,
         details: str,
+        *,
+        attempt_id: int | None = None,
+        failure_code: str | None = None,
     ) -> None:
+        if attempt_id is not None:
+            # A late response belongs to its original attempt, even after its lease was taken over.
+            conn.execute(
+                """UPDATE notifications SET method=?, state=?, details=?, failure_code=?, created_at=?
+                   WHERE id=? AND state='attempting'""",
+                (method, state, details, failure_code, datetime.now(UTC).isoformat(), attempt_id),
+            )
+            return
         conn.execute(
             """
-            INSERT INTO notifications(message_id, role, method, state, details, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO notifications(message_id, role, method, state, details, created_at, failure_code)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
-            (message_id, role, method, state, details, utc_now()),
+            (message_id, role, method, state, details, utc_now(), failure_code),
         )
 
     def record_event(
@@ -2581,6 +2630,17 @@ class Store:
         if row["role"] != role:
             raise PermissionError(f"Todo {todo_id} belongs to {row['role']}, not {role}")
         return row
+
+
+def transport_failure_code(exc: BaseException) -> str:
+    if isinstance(exc, ACPSessionMismatch):
+        return "session_mismatch"
+    cause = exc.__cause__ or exc
+    if isinstance(cause, TimeoutError):
+        return "timeout"
+    if isinstance(cause, OSError):
+        return "transport_unavailable"
+    return "provider_error"
 
 
 def utc_now() -> str:

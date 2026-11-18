@@ -162,6 +162,10 @@ def scenario(root: Path) -> None:
         review = json.loads(command("collector", *prefix, "review", "show", task))
         assert review["state"] == "completed" and review["submissions"][0]["candidate"] == sha
         assert review["submissions"][0]["verdict"] == "accept"
+        trace = json.loads(command("operator", *prefix, "trace", task, "--json"))
+        assert [a["outcome"] for a in trace["wake_attempts"]] == ["notify_failed", "submitted"]
+        assert trace["completion"]["reply_id"]
+        assert any(e["type"] == "review.decide" and e["details"]["candidate"] == sha for e in trace["events"])
         assert "Verified revision" in command("orchestrator", *prefix, "inbox", "next")
     finally:
         subprocess.run([tmux, "kill-server"], capture_output=True)

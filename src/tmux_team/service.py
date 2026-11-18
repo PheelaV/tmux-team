@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass, fields, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from .extensions.runner import HookError, HookRunner
+from .extensions.runner import HookDenied, HookError, HookRunner
 from .policy import PolicyContext, authorize
 from .store import (
     AfterCommit,
@@ -47,6 +47,7 @@ class NotificationResult:
     ok: bool
     details: str
     method: str
+    failure_code: str | None = None
 
 
 @dataclass(frozen=True)
@@ -214,21 +215,46 @@ class TeamService:
                     initial,
                 ),
             ).fetchone()
-        if request is None:
-            return None
-        role = conn.execute("SELECT recipient FROM messages WHERE id=?", (message_id,)).fetchone()[0]
+            if request is None:
+                return None
+            role = conn.execute("SELECT recipient FROM messages WHERE id=?", (message_id,)).fetchone()[0]
+            attempt_id = self.store.start_notification(conn, message_id, role, request["method"], request["attempts"])
         try:
             result = self.notify_role(
-                conn, role, request["method"], actor=actor, bound=True, retry=request["attempts"] > 1 or retry
+                conn,
+                role,
+                request["method"],
+                actor=actor,
+                bound=True,
+                retry=request["attempts"] > 1 or retry,
+                attempt_id=attempt_id,
             )
-        except (HookError, PermissionError, ValueError) as exc:
-            result = NotificationResult(False, str(exc), "manual")
+        except HookDenied as exc:
+            result = NotificationResult(False, str(exc), "manual", "hook_denied")
+        except HookError as exc:
+            result = NotificationResult(False, str(exc), "manual", "hook_error")
+        except PermissionError as exc:
+            result = NotificationResult(False, str(exc), "manual", "policy_denied")
+        except ValueError as exc:
+            result = NotificationResult(False, str(exc), "manual", "invalid_request")
         retryable = result.method in ("app-server-turn", "control-socket")
         delay = min(300, 5 * 2 ** min(6, request["attempts"] - 1))
         due = None
         if not result.ok and retryable:
             due = (datetime.now(UTC) + timedelta(seconds=delay)).replace(microsecond=0).isoformat()
         with conn:
+            # Transport outcomes are recorded with their provider response. This also closes
+            # attempts that terminated before reaching the transport, such as a denied hook.
+            self.store.record_notification(
+                conn,
+                message_id,
+                role,
+                request["method"] if result.method == "manual" else result.method,
+                "notified" if result.ok else "notify_failed",
+                result.details,
+                attempt_id=attempt_id,
+                failure_code=None if result.ok else (result.failure_code or "delivery_failed"),
+            )
             conn.execute(
                 "UPDATE wake_requests SET due=?,lease=NULL,last_error=? WHERE message_id=? AND lease=?",
                 (due, None if result.ok else result.details, message_id, lease),
@@ -481,7 +507,9 @@ class TeamService:
         actor: str | None = None,
         bound: bool = False,
         retry: bool = False,
+        attempt_id: int | None = None,
     ) -> NotificationResult:
+        requested_method = method
         data = self.hook_runner.run(
             self.store,
             conn,
@@ -502,11 +530,17 @@ class TeamService:
             method = normalize_notify_method(role_notify_method(role_row))
         if retry and method not in ("app-server-turn", "control-socket"):
             return NotificationResult(
-                False, f"Automatic retry requires structured delivery; configured method is {method}", method
+                False,
+                f"Automatic retry requires structured delivery; configured method is {method}",
+                method,
+                "unsupported_method",
             )
         if not bound or (self.store.config.policy.hierarchy and method == "send-keys"):
             authorize(self.store.config, self.context, "role.notify", role=role, method=method)
-        ok, details = self.store.notify_role(conn, role, method)
+        if attempt_id is not None and requested_method != method:
+            with conn:
+                conn.execute("UPDATE notifications SET method=? WHERE id=?", (method, attempt_id))
+        ok, details = self.store.notify_role(conn, role, method, attempt_id=attempt_id)
         event = "notification.after" if ok else "notification.failed"
         self.hook_runner.run(
             self.store,

@@ -199,6 +199,8 @@ class ACPTUIControlTests(unittest.TestCase):
                 notice_message_id="notice-2",
                 notice_summary="Second checkpoint",
             )
+            rows = conn.execute("SELECT message_id,attempt,state FROM notifications ORDER BY id")
+            self.assertEqual([tuple(r) for r in rows], [("notice-1", 1, "submitted"), ("notice-2", 1, "submitted")])
         server.join()
 
         self.assertTrue(first[0])
@@ -233,6 +235,7 @@ class ACPTUIControlTests(unittest.TestCase):
                 conn, sender="operator", recipient="implementer", priority="normal", summary="Next task", body="Task"
             )
             ok, details = store.notify_role(conn, "implementer")
+            self.assertEqual(conn.execute("SELECT failure_code FROM notifications").fetchone()[0], "session_mismatch")
             state, attempts = conn.execute(
                 "SELECT state, attempts FROM messages WHERE id = ?", (message.id,)
             ).fetchone()
