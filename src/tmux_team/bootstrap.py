@@ -10,7 +10,7 @@ import sys
 import tempfile
 import time
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import tomli_w
@@ -23,6 +23,7 @@ from .acp_providers import (
 )
 from .acp_tui import ACPControlError, control_socket_path, preflight_acp_tui, send_control_request, wait_for_acp_tui
 from .app_server import AppServerClient, AppServerError
+from .codex_trust import apply_project_trust, matching_projects
 from .config import (
     CONFIG_PATH_ENV,
     ENV_FILE_PATH,
@@ -103,6 +104,7 @@ class RoleLaunchOptions:
     config_overrides: tuple[str, ...] = ()
     yolo: bool | None = None
     instruction_profile: str | None = None
+    balanced: bool = False
 
 
 class BootstrapError(RuntimeError):
@@ -158,6 +160,8 @@ def bootstrap_team(
     acp_agent_command: str | None = None,
     acp_provider: str | None = None,
     acp_initial_config: tuple[str, ...] = (),
+    codex_permissions: str | None = None,
+    orchestrator_yolo: bool = False,
 ) -> BootstrapResult:
     project_root = project_root.expanduser().resolve()
     config_path = config_path.expanduser()
@@ -176,8 +180,26 @@ def bootstrap_team(
             raise BootstrapError(str(exc)) from exc
     else:
         acp_agent_command = acp_agent_command or "agent acp"
-    role_launch_options = role_launch_options or {}
+    role_launch_options = dict(role_launch_options or {})
     validate_role_launch_options(roles, role_launch_options)
+    if (codex_permissions or orchestrator_yolo) and runtime.uses_control_socket:
+        raise BootstrapError("Codex permissions require the native Codex runtime")
+    if orchestrator_yolo and ("orchestrator" not in roles or role_yolo):
+        raise BootstrapError("--orchestrator-yolo requires an orchestrator and is incompatible with --role-yolo")
+    if codex_permissions == "balanced" and role_yolo:
+        raise BootstrapError("--codex-permissions balanced and --role-yolo select conflicting permissions")
+    if runtime.uses_app_server and not role_yolo:
+        balanced = codex_permissions == "balanced" or (
+            codex_permissions is None and bool(matching_projects([project_root], "balanced_roots"))
+        )
+        for role in roles:
+            opts = role_launch_options.get(role, RoleLaunchOptions())
+            yolo = opts.yolo or (role == "orchestrator" and orchestrator_yolo)
+            custom = role_profile or opts.profile or any(is_codex_permission_override(o) for o in opts.config_overrides)
+            if codex_permissions == "balanced" and custom:
+                raise BootstrapError("Select balanced permissions or an explicit Codex permission override/profile")
+            if (balanced and not custom) or yolo:
+                role_launch_options[role] = replace(opts, balanced=balanced and not custom, yolo=yolo)
     if runtime.uses_control_socket:
         validate_acp_launch_options(role_yolo, role_launch_options)
     if config_path.exists() and not force_config and not dry_run:
@@ -217,6 +239,8 @@ def bootstrap_team(
     )
     role_scratchpad_values = resolve_role_scratchpads(project_root, roles, role_scratchpads or {})
     resolved_runtime_dir = resolve_runtime_dir(project_root, runtime_dir)
+    managed = any(o.balanced for o in role_launch_options.values())
+    shared_dirs = coordination_roots(resolved_runtime_dir, project_root) if managed else ()
     role_control_sockets = {role: control_socket_path(resolved_runtime_dir, role) for role in roles}
     operator_control_socket = resolved_runtime_dir / "acp" / "tt-control.sock"
 
@@ -250,6 +274,7 @@ def bootstrap_team(
             enable_truecolor=enable_truecolor,
             agent_runtime=agent_runtime,
             operator_control_socket=operator_control_socket,
+            shared_dirs=shared_dirs,
         ):
             print(shlex.join(command))
         print(
@@ -333,11 +358,13 @@ def bootstrap_team(
     if enable_truecolor:
         configure_session_truecolor(tmux_bin, session)
     if start_app_server and runtime.uses_app_server:
-        for command in app_server_tmux_commands(tmux_bin, codex_bin, session, endpoint, project_root):
+        for command in app_server_tmux_commands(tmux_bin, codex_bin, session, endpoint, project_root, shared_dirs):
             run(command, check=True)
 
     if runtime.uses_app_server:
         wait_for_app_server(endpoint, timeout=20.0)
+        if start_app_server:
+            trust_server_worktrees(endpoint, list(role_worktree_paths.values()))
         role_bindings = start_role_panes_and_discover_threads(
             tmux_bin,
             codex_bin,
@@ -387,6 +414,12 @@ def bootstrap_team(
     write_role_env_files(config_path, role_bindings)
     write_role_scratchpads(config_path, initial_goal=goal)
 
+    if managed:
+        target = f"{session}:{DEFAULT_APP_SERVER_WINDOW}" if start_app_server else None
+        run(
+            permission_monitor_command(tmux_bin, config_path, endpoint, role_bindings, role_launch_options, target),
+            check=True,
+        )
     if goal:
         send_initial_goal(config_path, goal)
 
@@ -422,6 +455,7 @@ def dry_run_tmux_commands(
     enable_truecolor: bool,
     agent_runtime: str,
     operator_control_socket: Path,
+    shared_dirs: tuple[Path, ...] = (),
 ) -> list[list[str]]:
     control_command = control_agent_shell_command(
         agent_runtime,
@@ -444,7 +478,7 @@ def dry_run_tmux_commands(
                 session,
                 DEFAULT_APP_SERVER_WINDOW,
                 project_root,
-                app_server_shell_command(codex_bin, endpoint),
+                app_server_shell_command(codex_bin, endpoint, shared_dirs),
             )
         )
     for index, role in enumerate(role_bindings):
@@ -486,6 +520,11 @@ def dry_run_tmux_commands(
         commands.extend(label_role_pane_commands(tmux_bin, pane, role))
         if agent_layout == "grouped" and index > 0:
             commands.extend(select_tiled_layout_commands(tmux_bin, session, agents_window))
+    if any(o.balanced for o in role_launch_options.values()):
+        target = f"{session}:{DEFAULT_APP_SERVER_WINDOW}" if start_app_server else None
+        commands.append(
+            permission_monitor_command(tmux_bin, config_path, endpoint, role_bindings, role_launch_options, target)
+        )
     return commands
 
 
@@ -516,8 +555,9 @@ def app_server_tmux_commands(
     session: str,
     endpoint: str,
     project_root: Path,
+    shared_dirs: tuple[Path, ...] = (),
 ) -> list[list[str]]:
-    command = app_server_shell_command(codex_bin, endpoint)
+    command = app_server_shell_command(codex_bin, endpoint, shared_dirs)
     if tmux_session_exists(tmux_bin, session):
         if tmux_window_exists(tmux_bin, session, DEFAULT_APP_SERVER_WINDOW):
             return []
@@ -1117,6 +1157,8 @@ def render_team_config(
             )
             if role_yolo or launch_options.yolo:
                 role_data["codex_yolo"] = True
+            if launch_options.balanced:
+                role_data["codex_balanced"] = True
             profile = launch_options.profile or role_profile
             if profile:
                 role_data["codex_profile"] = profile
@@ -1329,6 +1371,9 @@ def codex_control_shell_command(codex_bin: str, project_root: Path, config_path:
         control_startup_prompt(config_path),
     ]
     command = f"cd {shlex.quote(str(project_root))} && {' '.join(shlex.quote(part) for part in codex_args)}"
+    if matching_projects([project_root], "trusted_roots"):
+        prepare = shlex.join([sys.executable, "-I", "-m", "tmux_team.codex_trust", codex_bin, str(project_root)])
+        command = f"{prepare} && {command}"
     return keep_open_command(command, DEFAULT_CONTROL_WINDOW)
 
 
@@ -1366,9 +1411,41 @@ def control_startup_prompt(config_path: Path) -> str:
     )
 
 
-def app_server_shell_command(codex_bin: str, endpoint: str) -> str:
+def coordination_roots(runtime_dir: Path, project_root: Path) -> tuple[Path, ...]:
+    runtime_dir = runtime_dir.resolve()
+    project_root = project_root.resolve()
+    if any(
+        path.is_relative_to(runtime_dir) for path in (project_root, Path.home(), Path(tempfile.gettempdir()).resolve())
+    ):
+        raise BootstrapError("Balanced permissions require a dedicated team runtime directory")
+    memory = project_root / ".tmux-team" / "memory"
+    if memory.resolve() != memory:
+        raise BootstrapError("Balanced permissions require a project-local team memory directory")
+    return (runtime_dir, memory)
+
+
+def trust_server_worktrees(endpoint: str, paths: list[Path]) -> None:
+    targets = matching_projects(paths, "trusted_roots")
+    if targets:
+        with AppServerClient(endpoint) as client:
+            client.initialize()
+            apply_project_trust(client, targets)
+
+
+def permission_monitor_command(tmux_bin, config_path, endpoint, bindings, options, target=None):
+    roles = [role for role in bindings if options.get(role, RoleLaunchOptions()).balanced]
+    args = [sys.executable, "-I", "-m", "tmux_team.codex_monitor", str(config_path), endpoint]
+    args.extend(f"{bindings[role].thread_id}={role}" for role in roles)
+    return [tmux_bin, "split-window", "-d", "-t", target or bindings[roles[0]].pane, shlex.join(args)]
+
+
+def app_server_shell_command(codex_bin: str, endpoint: str, shared_dirs: tuple[Path, ...] = ()) -> str:
+    args = [codex_bin]
+    if shared_dirs:
+        args.extend(["-c", "sandbox_workspace_write.writable_roots=" + json.dumps(list(map(str, shared_dirs)))])
+    args.extend(["app-server", "--listen", endpoint])
     return keep_open_command(
-        f"{shlex.quote(codex_bin)} app-server --listen {shlex.quote(endpoint)}",
+        shlex.join(args),
         DEFAULT_APP_SERVER_WINDOW,
     )
 
@@ -1423,6 +1500,8 @@ def role_shell_command(
         codex_args.extend(["--profile", profile])
     if thread_id is None and (role_yolo or role_launch_options.yolo):
         codex_args.append("--dangerously-bypass-approvals-and-sandbox")
+    elif thread_id is None and role_launch_options.balanced:
+        codex_args.append("--approve-for-me")
     if role_launch_options.model:
         codex_args.extend(["--model", role_launch_options.model])
     if role_launch_options.reasoning_effort:
@@ -1437,6 +1516,13 @@ def role_shell_command(
         codex_args.append(thread_id)
     else:
         prompt = role_startup_prompt(role, instruction_profile=role_launch_options.instruction_profile or "guided")
+        if role_launch_options.balanced:
+            prompt += (
+                "\nIf Codex declines an action, continue in scope and coordinate a bounded alternative "
+                "with your supervisor. Check job ownership and the authorized resource budget before "
+                "submitting, resizing, or cancelling cluster work. A declined action must not be replayed "
+                "under another role's privileges."
+            )
         codex_args.append(f"{launch_marker}\n{prompt}" if launch_marker else prompt)
     env_args = ["env", f"{CONFIG_PATH_ENV}={config_path}", f"{ROLE_ENV}={role}", *codex_args]
     command = f"cd {shlex.quote(str(project_root))} && {' '.join(shlex.quote(part) for part in env_args)}"

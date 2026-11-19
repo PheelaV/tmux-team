@@ -4,6 +4,7 @@ All notable user-visible changes should be recorded here. Keep migration notes c
 
 ## Unreleased
 
+- Native Codex bootstrap supports `--codex-permissions balanced`, `--orchestrator-yolo` and operator-configured trusted directory trees. Balanced teams record native review and permission-hook events, escalate blockers and recover stalled turns. Inspect them with `tmux-team codex audit <role>`. [Native Codex permissions](README.md#native-codex-permissions)
 - `tmux-team trace <message-id>` shows task events, linked replies, and individual wake attempts, with JSON output available. Schema 12 preserves new attempts and their failure codes through retries. [Tracing a message](docs/cli-reference.md#tracing-a-message)
 - Completion and a requested linked reply now commit together. Matching retries return the saved result. Delivery-enabled watchdogs retry failed structured wakes and report aged unclaimed work.
 - Teams can enable reporting lines with `team.policy.hierarchy` and configure a role's `reports_to` and peer destinations. Native resume preserves role and team policies.

@@ -261,15 +261,18 @@ class TeamService:
             )
         return result
 
-    def retry_wakes(self, conn, scope_role, notify_target=None) -> None:
+    def retry_wakes(self, conn, scope_role, notify_target=None, *, sender=None) -> None:
         rows = conn.execute(
             """SELECT w.message_id FROM wake_requests w JOIN messages m ON m.id=w.message_id
                JOIN roles r ON r.name=m.recipient WHERE w.due<=? AND r.state='active'
                AND m.state IN ('queued','notified','retrying')
+               AND (? IS NULL OR m.sender=?)
                AND (? IS NULL OR m.recipient=? OR (m.sender=? AND m.recipient=?))
                ORDER BY w.due,w.message_id LIMIT 100""",
             (
                 utc_now(),
+                sender,
+                sender,
                 scope_role,
                 scope_role,
                 notify_target[0] if notify_target else None,

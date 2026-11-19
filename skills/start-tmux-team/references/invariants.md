@@ -225,6 +225,7 @@ Autonomous role-to-role messaging requires role panes that can run the `tmux-tea
 - Prefer a Codex role profile when available.
 - Use `--role-yolo` only when the operator accepts allow-all Codex execution for managed role panes.
 - Do not treat an approval prompt as successful notification.
+- Balanced native roles use workspace-write and automatic approval review. The permission listener records native events and reports blockers to the role's supervisor. Recover by replanning or completing an independently authorized subtask. Preserve claimed work and resource ownership. Keep full access scoped to the orchestrator when the operator requests it.
 
 ## State
 

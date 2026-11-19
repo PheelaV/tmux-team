@@ -313,7 +313,28 @@ provider sessions with `tmux-team runtime show <role>`.
 See [External ACP TUI Runtime](docs/acp-runtime.md) for installation, constrained permissions, delivery mechanics,
 provider handoffs, and current lifecycle limits.
 
-If role agents need to message each other without stopping at Codex approval prompts, launch managed role panes with an explicit role execution policy:
+### Native Codex permissions
+
+For unattended teams, use balanced permissions. Workers can edit their worktree and use the shared team runtime and memory. Codex reviews escalations automatically. A visible listener records approval events and hands blockers to the worker's supervisor. Add `--orchestrator-yolo` when the orchestrator has explicit authority to work outside the sandbox.
+
+```bash
+tmux-team bootstrap --project-root . --codex-permissions balanced
+tmux-team bootstrap --project-root . --codex-permissions balanced --orchestrator-yolo
+tmux-team codex audit implementer --limit 20
+```
+
+To apply this on every team launch under your work directory, put these settings in `~/.config/tmux-team/codex.toml`.
+
+```toml
+trusted_roots = ["~/work"]
+balanced_roots = ["~/work"]
+```
+
+`trusted_roots` records your folder trust decision for matching projects and worktrees when tmux-team launches native Codex. Codex stores exact project entries. Paths are resolved before matching. An explicit untrusted ancestor or a linked checkout outside the grant keeps its native trust flow. `balanced_roots` selects the worker execution policy independently. Use `--codex-permissions inherit` for a launch that should use your existing Codex settings. Explicit role profiles and permission overrides take precedence over the directory default.
+
+The native reviewer assesses operations that Codex sends for approval. Cluster job ownership, allocation limits and spending caps still depend on scheduler credentials and quotas. Give a privileged orchestrator only the cluster authority its assignments need. See [how blockers are recorded and resolved](docs/receiving-and-hooks.md#native-permission-events).
+
+You can also select a named Codex profile or enable full access for all managed roles.
 
 ```bash
 tmux-team bootstrap --project-root . --role-profile tmux-team-role

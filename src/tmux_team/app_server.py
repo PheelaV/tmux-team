@@ -4,8 +4,10 @@ import base64
 import hashlib
 import json
 import os
+import select
 import socket
 import struct
+from collections import deque
 from dataclasses import dataclass
 from ipaddress import ip_address
 from pathlib import Path
@@ -30,11 +32,12 @@ class AppServerWake:
 
 
 class AppServerClient:
-    def __init__(self, endpoint: str, timeout: float = 10.0):
+    def __init__(self, endpoint: str, timeout: float = 10.0, *, listen: bool = False):
         self.endpoint = endpoint
         self.timeout = timeout
         self._socket: socket.socket | None = None
         self._request_id = 0
+        self._events: deque[dict[str, Any]] | None = deque() if listen else None
 
     def __enter__(self) -> AppServerClient:
         self.connect()
@@ -114,6 +117,21 @@ class AppServerClient:
             self._socket = None
 
     def initialize(self) -> dict[str, Any]:
+        capabilities: dict[str, Any] = {"experimentalApi": True}
+        if self._events is not None:
+            capabilities["optOutNotificationMethods"] = [
+                "item/started",
+                "item/completed",
+                "item/agentMessage/delta",
+                "item/plan/delta",
+                "item/commandExecution/outputDelta",
+                "item/fileChange/outputDelta",
+                "item/reasoning/summaryTextDelta",
+                "item/reasoning/textDelta",
+                "rawResponseItem/completed",
+                "thread/tokenUsage/updated",
+                "turn/diff/updated",
+            ]
         result = self.request(
             "initialize",
             {
@@ -122,9 +140,7 @@ class AppServerClient:
                     "title": "tmux-team",
                     "version": __version__,
                 },
-                "capabilities": {
-                    "experimentalApi": True,
-                },
+                "capabilities": capabilities,
             },
         )
         self.notify("initialized")
@@ -140,7 +156,10 @@ class AppServerClient:
 
         while True:
             message = self._recv_json()
-            if message.get("id") != request_id:
+            # Requests in the opposite direction have an independent ID space.
+            if "method" in message or message.get("id") != request_id:
+                if self._events is not None and "method" in message:
+                    self._events.append(message)
                 continue
             if "error" in message:
                 raise AppServerError(f"{method} failed: {message['error']}")
@@ -148,6 +167,18 @@ class AppServerClient:
             if not isinstance(result, dict):
                 raise AppServerError(f"{method} returned a non-object result")
             return result
+
+    def next_event(self, timeout: float) -> dict[str, Any] | None:
+        if self._events:
+            return self._events.popleft()
+        if self._socket is None:
+            raise AppServerError("app-server is disconnected")
+        if select.select([self._socket], [], [], timeout)[0]:
+            return self._recv_message()
+        return None
+
+    def reply(self, request_id: int | str, result: dict[str, Any]) -> None:
+        self._send_json({"id": request_id, "result": result})
 
     def notify(self, method: str, params: dict[str, Any] | None = None) -> None:
         payload: dict[str, Any] = {"method": method}
@@ -212,16 +243,22 @@ class AppServerClient:
 
     def _recv_json(self) -> dict[str, Any]:
         while True:
-            opcode, payload = self._recv_frame()
-            if opcode == 0x1:
-                decoded = json.loads(payload.decode("utf-8"))
-                if isinstance(decoded, dict):
-                    return decoded
-                raise AppServerError("received non-object JSON-RPC message")
-            if opcode == 0x8:
-                raise AppServerError("app-server websocket closed")
-            if opcode == 0x9:
-                self._send_frame(payload, opcode=0xA)
+            message = self._recv_message()
+            if message is not None:
+                return message
+
+    def _recv_message(self) -> dict[str, Any] | None:
+        opcode, payload = self._recv_frame()
+        if opcode == 0x1:
+            decoded = json.loads(payload.decode("utf-8"))
+            if isinstance(decoded, dict):
+                return decoded
+            raise AppServerError("received non-object JSON-RPC message")
+        if opcode == 0x8:
+            raise AppServerError("app-server websocket closed")
+        if opcode == 0x9:
+            self._send_frame(payload, opcode=0xA)
+        return None
 
     def _send_frame(self, payload: bytes, opcode: int) -> None:
         if self._socket is None:

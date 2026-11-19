@@ -314,11 +314,13 @@ tmux-team ext list
 tmux-team ext doctor
 ```
 
-Still-future Codex lifecycle hooks include:
+### Native permission events
 
-- `SessionStart`: print role identity and pending inbox count;
-- `Stop`: remind an idle role if pending messages exist;
-- `UserPromptSubmit`: optionally ledger human-entered operator messages;
-- `PermissionRequest`: mark the role as parked on approval.
+With balanced permissions, tmux-team starts a visible listener in the app-server window. With an externally supplied server it shares a managed role's window. It attaches to the launched role thread IDs over the native protocol, reconnects after a disconnect and receives pending requests again. Sleep and resume restore the listener with the saved roles. Codex 0.170 supports these events. The listener needs no globally installed shell hook.
 
-Hooks should not become the durable transport. They are lifecycle nudges and observability points around the SQLite queue.
+- Automatic review start and completion record the turn, item, review ID, action kind, risk and decision. A denial, timeout or aborted review opens a supervisor inbox item. The worker can continue the turn.
+- Native `PermissionRequest` hook runs and blocked hook outcomes are recorded when Codex emits them. The audit excludes command arguments, hook output, prompts and review rationale. The native thread retains the detailed context.
+- For a remaining interactive shell, file or permission grant, the listener declines the action or returns an empty grant. The request, response sent and native resolution have separate audit events. Human-only checkpoints and requests for input are escalated. After two minutes of continuous waiting on the same turn, the listener saves a recovery submission and interrupts that turn. Codex pauses automatic queue dispatch after interruption, so the listener explicitly starts the saved submission when the thread is idle. The worker can park the affected step and continue independent work. The original assignment stays in SQLite.
+- The event log is in SQLite and in the runtime's `events.jsonl`. Use `tmux-team codex audit implementer --json` to inspect one role. Listener attachment and disconnects are visible there. Codex can replay pending requests after a disconnect. Completed transient events during a disconnect may be absent.
+
+The team-owned app-server exposes the shared runtime directory and the standard `.tmux-team/memory` directory as writable roots for workspace-write roles. Custom scratchpads outside those locations need their own native permission configuration. An externally supplied app-server owns its folder trust and additional writable roots. Resumed threads keep their saved native permissions.

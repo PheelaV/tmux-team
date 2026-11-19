@@ -36,6 +36,7 @@ Role agents remain visible in tmux.
 
 ACP supports Cursor (`agent acp`), Codex (`codex-acp`), and Claude Code (`claude-agent-acp`).
 Provider authentication and permission policy remain external to tmux-team.
+- Balanced native Codex teams use the provider's workspace sandbox and automatic reviewer. The listener scopes itself to the managed thread bindings, logs decisions, and sends durable blocker reports through the reporting line. An escalation grants no authority to replay a denied action.
 - The durable task body lives in the `tmux-team` inbox, not in pane text.
 
 For the experimental ACP runtime, the visible pane is the external Toad TUI. It must remain visible and

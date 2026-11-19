@@ -82,14 +82,16 @@ tmux-team bootstrap \
 
 If user instructions or exports mention separate worktrees but no mapping is provided, stop and ask for the generic role-to-path mapping. Do not silently launch every role from `--project-root`.
 
-For autonomous role-to-role messaging, use an explicit role execution policy:
+For unattended native Codex roles, use `--codex-permissions balanced`. When the operator authorizes an unrestricted orchestrator, add `--orchestrator-yolo`. Inspect a blocked role with `tmux-team codex audit <role>`. Resolve its assignment within the authorized worktrees, job ownership and resource budget. The operator can declare recurring folder trust in `~/.config/tmux-team/codex.toml` using `trusted_roots`.
+
+For a custom provider permission policy, select the operator's profile.
 
 ```bash
 tmux-team bootstrap --project-root . --role-profile tmux-team-role
 tmux-team bootstrap --project-root . --role-yolo
 ```
 
-Prefer `--role-profile`. Use `--role-yolo` only when the operator accepts Codex allow-all/no-sandbox mode for managed role panes. It does not change the operator control session.
+Use `--role-yolo` only when the operator accepts Codex allow-all/no-sandbox mode for every managed role pane.
 
 Codex bootstrap creates or updates:
 

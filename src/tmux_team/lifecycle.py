@@ -23,9 +23,11 @@ from .bootstrap import (
     app_server_tmux_commands,
     configure_agent_window,
     configure_session_truecolor,
+    coordination_roots,
     is_codex_permission_override,
     label_role_pane,
     normalize_agent_layout,
+    permission_monitor_command,
     prepare_grouped_agent_window,
     render_team_config,
     resolve_tool_executable,
@@ -33,6 +35,7 @@ from .bootstrap import (
     role_resume_spawn_command,
     select_tiled_layout_commands,
     session_truecolor_tmux_commands,
+    trust_server_worktrees,
     wait_for_app_server,
     wait_for_loaded_thread,
     write_role_env_files,
@@ -296,11 +299,13 @@ def resume_team(
         raise LifecycleError("sleep snapshot has no app-server endpoint; pass --endpoint")
 
     role_bindings = snapshot_role_bindings(snapshot)
+    managed = any(opts.balanced for opts in role_launch_options.values())
+    monitor_target = f"{session}:{APP_SERVER_WINDOW}" if start_app_server else None
+    root = config.project_root or Path.cwd()
+    shared_dirs = coordination_roots(config.runtime_dir, root) if managed else ()
     commands: list[list[str]] = []
     if start_app_server:
-        commands.extend(
-            app_server_tmux_commands(tmux_bin, codex_bin, session, endpoint, config.project_root or Path.cwd())
-        )
+        commands.extend(app_server_tmux_commands(tmux_bin, codex_bin, session, endpoint, root, shared_dirs))
     if enable_truecolor:
         commands.extend(session_truecolor_tmux_commands(tmux_bin, session))
     commands.extend(
@@ -320,6 +325,12 @@ def resume_team(
         )
     )
     watchdogs_data = snapshot_watchdog_runners(snapshot)
+    if managed:
+        commands.append(
+            permission_monitor_command(
+                tmux_bin, config.config_path, endpoint, role_bindings, role_launch_options, monitor_target
+            )
+        )
     commands.extend(
         resume_watchdog_tmux_commands(
             tmux_bin,
@@ -346,13 +357,13 @@ def resume_team(
         )
 
     if start_app_server:
-        for command in app_server_tmux_commands(
-            tmux_bin, codex_bin, session, endpoint, config.project_root or Path.cwd()
-        ):
+        for command in app_server_tmux_commands(tmux_bin, codex_bin, session, endpoint, root, shared_dirs):
             subprocess_run_lifecycle(command)
     if enable_truecolor:
         configure_session_truecolor(tmux_bin, session)
     wait_for_app_server(endpoint, timeout=20.0)
+    if start_app_server:
+        trust_server_worktrees(endpoint, [b.worktree for b in role_bindings.values()])
 
     if agent_layout == "grouped":
         prepare_grouped_agent_window(tmux_bin, session, agents_window)
@@ -416,6 +427,13 @@ def resume_team(
         store.bind_role_app_server(conn, role, endpoint, binding.thread_id)
         if reactivate_roles:
             store.set_role_state(conn, role, "active", actor="resume")
+    conn.commit()
+    if managed:
+        subprocess_run_lifecycle(
+            permission_monitor_command(
+                tmux_bin, config.config_path, endpoint, resumed_bindings, role_launch_options, monitor_target
+            )
+        )
     if reactivate_roles:
         for role in roles:
             options = role_launch_options.get(role, RoleLaunchOptions())
@@ -886,6 +904,7 @@ def role_launch_options_from_capabilities(capabilities: dict[str, Any]) -> RoleL
         profile=optional_capability(capabilities, "codex_profile"),
         config_overrides=config_overrides,
         yolo=optional_bool_capability(capabilities, "codex_yolo"),
+        balanced=capabilities.get("codex_balanced") is True,
         instruction_profile=optional_capability(capabilities, "instruction_profile"),
     )
 
@@ -905,6 +924,7 @@ def merge_role_launch_options(
             profile=override.profile if override.profile is not None else base.profile,
             config_overrides=override.config_overrides or base.config_overrides,
             yolo=override.yolo if override.yolo is not None else base.yolo,
+            balanced=base.balanced,
             instruction_profile=override.instruction_profile
             if override.instruction_profile is not None
             else base.instruction_profile,

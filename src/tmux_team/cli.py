@@ -17,6 +17,7 @@ from pathlib import Path
 from . import __version__
 from .acp_providers import resolve_acp_provider
 from .acp_tui import ACPControlError, control_socket_path, send_control_request
+from .app_server import AppServerError
 from .bootstrap import (
     AGENT_LAYOUTS,
     AGENT_RUNTIMES,
@@ -220,6 +221,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (
         ConfigError,
         ACPControlError,
+        AppServerError,
+        BootstrapError,
         ExtensionError,
         HookDenied,
         HookError,
@@ -227,7 +230,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         RuntimeSwitchError,
         ValueError,
         KeyError,
-        PermissionError,
+        OSError,
     ) as exc:
         print(f"tmux-team: {exc}", file=sys.stderr)
         return 2
@@ -393,6 +396,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--control-window", default=DEFAULT_CONTROL_WINDOW, help="Name for the launcher/operator window"
     )
     bootstrap.add_argument("--agents-window", default=DEFAULT_AGENTS_WINDOW, help="Window name for grouped agent panes")
+    bootstrap.add_argument(
+        "--codex-permissions",
+        choices=("balanced", "inherit"),
+        help="Use workspace-write workers, native automatic review and a permission listener, or inherit Codex settings",
+    )
+    bootstrap.add_argument(
+        "--orchestrator-yolo",
+        action="store_true",
+        help="Bypass sandbox and approvals for the native orchestrator alone",
+    )
     bootstrap.add_argument(
         "--role-yolo",
         action="store_true",
@@ -954,6 +967,10 @@ def build_parser() -> argparse.ArgumentParser:
     codex_bind.add_argument("--thread-id", required=True, help="Codex thread id shown by /status or app-server tooling")
     codex_show = codex_sub.add_parser("show", help="Show a role's Codex app-server binding")
     codex_show.add_argument("role")
+    codex_audit = codex_sub.add_parser("audit", help="Show recent native permission events for a managed role")
+    codex_audit.add_argument("role")
+    codex_audit.add_argument("--limit", type=int, default=30)
+    codex_audit.add_argument("--json", action="store_true")
     codex_wake = codex_sub.add_parser("wake", help="Submit a wake turn to a role's Codex app-server thread")
     codex_wake.add_argument("role")
     codex_context = codex_sub.add_parser("session-context", help="Print reset-safe role context for Codex hooks")
@@ -1050,6 +1067,8 @@ def cmd_bootstrap(args: argparse.Namespace) -> int:
             control_window=args.control_window,
             agents_window=args.agents_window,
             role_yolo=args.role_yolo,
+            codex_permissions=args.codex_permissions,
+            orchestrator_yolo=args.orchestrator_yolo,
             role_profile=args.role_profile,
             role_launch_options=role_launch_options,
             role_scratchpads=role_scratchpads,
@@ -1066,7 +1085,7 @@ def cmd_bootstrap(args: argparse.Namespace) -> int:
             acp_provider=args.acp_provider,
             acp_initial_config=tuple(args.acp_initial_config),
         )
-    except BootstrapError as exc:
+    except (BootstrapError, AppServerError, OSError, ValueError) as exc:
         print(f"tmux-team: {exc}", file=sys.stderr)
         return 2
 
@@ -1393,7 +1412,7 @@ def authorize_cli_command(args: argparse.Namespace, config, policy_context: Poli
         authorize(config, policy_context, "role.notify", role=args.role, method="app-server-turn")
         return
 
-    if args.command == "codex" and args.codex_command == "session-context":
+    if args.command == "codex" and args.codex_command in {"session-context", "audit"}:
         authorize(config, policy_context, "memory.read", role=args.role)
         return
 
@@ -2981,6 +3000,31 @@ def cmd_codex(args: argparse.Namespace, store: Store, service: TeamService, conn
     role = store.get_role(conn, args.role)
     if role is None:
         raise KeyError(f"Unknown role: {args.role}")
+
+    if args.codex_command == "audit":
+        if args.limit < 1:
+            raise ValueError("--limit must be positive")
+        rows = conn.execute(
+            "SELECT created_at,type,payload_json FROM events WHERE ref_id=? AND type GLOB 'codex.*' "
+            "ORDER BY id DESC LIMIT ?",
+            (args.role, args.limit),
+        )
+        events = [{"time": row["created_at"], "event": row["type"], **json.loads(row["payload_json"])} for row in rows]
+        if args.json:
+            print(json_dumps(events))
+        else:
+            for event in events:
+                print(
+                    event["time"],
+                    event["event"],
+                    event.get("turn_id") or "-",
+                    event.get("status") or "",
+                    event.get("risk") or "",
+                    event.get("method") or "",
+                )
+            if not events:
+                print(f"No native permission events recorded for {args.role}")
+        return 0
 
     if args.codex_command == "session-context":
         print(codex_session_context(args, store, conn, role), end="")
