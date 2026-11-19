@@ -36,6 +36,7 @@ from .bootstrap import (
     local_app_server_endpoint,
     normalize_instruction_profile,
     parse_roles,
+    supervision_guidance,
 )
 from .config import (
     CONFIG_PATH_ENV,
@@ -499,6 +500,7 @@ def build_parser() -> argparse.ArgumentParser:
     bootstrap.add_argument("--goal-file", default=None, help="Read initial goal body from a file")
     bootstrap.add_argument("--force-config", action="store_true", help="Replace an existing .tmux-team/team.toml")
     bootstrap.add_argument("--no-dashboard", action="store_true", help="Skip opening the dashboard beside the operator")
+    bootstrap.add_argument("--no-watchdog", action="store_true", help="Skip the default team supervision watchdog")
     bootstrap.add_argument(
         "--no-start-app-server", action="store_true", help="Use an already-running app-server endpoint"
     )
@@ -1081,6 +1083,7 @@ def cmd_bootstrap(args: argparse.Namespace) -> int:
             allow_dirty_roles=allow_dirty_roles,
             enable_truecolor=not args.no_truecolor,
             start_dashboard=not args.no_dashboard,
+            start_watchdog=not args.no_watchdog,
             dry_run=args.dry_run,
             agent_runtime=args.agent_runtime,
             acp_tui_bin=args.acp_tui_bin,
@@ -1261,7 +1264,7 @@ def apply_actor_defaults(args: argparse.Namespace, policy_context: PolicyContext
         if args.actor is None:
             args.actor = policy_context.actor or "operator"
     if args.command == "obligation":
-        if getattr(args, "role", None) is None and policy_context.actor is not None:
+        if args.role is None and (args.obligation_command != "list" or policy_context.actor != "operator"):
             args.role = policy_context.actor
         if args.obligation_command != "list" and args.role is None:
             raise ValueError(
@@ -1298,7 +1301,14 @@ def infer_role_from_tmux_pane(config) -> str | None:
         return "operator"
     try:
         result = subprocess.run(
-            ["tmux", "display-message", "-p", "-t", pane, f"#{{{ROLE_PANE_OPTION}}}"],
+            [
+                os.environ.get("TMUX_TEAM_TMUX_BIN", "tmux"),
+                "display-message",
+                "-p",
+                "-t",
+                pane,
+                f"#{{{ROLE_PANE_OPTION}}}",
+            ],
             text=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -2237,7 +2247,7 @@ def cmd_watchdog(args: argparse.Namespace, store: Store, service: TeamService, c
     if args.watchdog_command == "run":
         return cmd_watchdog_run(args, store, service, conn)
     if args.watchdog_command == "start":
-        return cmd_watchdog_start(args, store, conn)
+        return cmd_watchdog_start(args, store, conn, actor=service.context.actor)
     if args.watchdog_command == "stop":
         return cmd_watchdog_stop(args, store, conn)
     if args.watchdog_command == "pause":
@@ -2499,7 +2509,7 @@ def watchdog_pressure_body(
     return "\n".join(lines)
 
 
-def cmd_watchdog_start(args: argparse.Namespace, store: Store, conn) -> int:
+def cmd_watchdog_start(args: argparse.Namespace, store: Store, conn, *, actor: str | None) -> int:
     name = normalize_watchdog_runner_name(args.name)
     interval_seconds = parse_positive_duration_seconds(args.interval, "--interval")
     if args.role and store.get_role(conn, args.role) is None:
@@ -2523,6 +2533,7 @@ def cmd_watchdog_start(args: argparse.Namespace, store: Store, conn) -> int:
         name=name,
         interval=args.interval,
         delivery=args.delivery,
+        actor=actor,
         role=args.role,
         description=args.description,
         goal=args.goal,
@@ -2557,7 +2568,7 @@ def cmd_watchdog_start(args: argparse.Namespace, store: Store, conn) -> int:
             notify_role=args.notify_role,
             delivery_method=args.delivery,
             window=f"{session}:{window_name}",
-            actor=args.actor or "operator",
+            actor=actor or "operator",
         )
         store.stop_watchdog_runner(conn, name=name, state="failed", error=details, actor=args.actor or "operator")
         raise ValueError(f"could not start watchdog runner {name}: {details}")
@@ -2585,7 +2596,7 @@ def cmd_watchdog_start(args: argparse.Namespace, store: Store, conn) -> int:
         pane=pane,
         window=f"{session}:{window_name}",
         next_run_at=datetime.now(UTC).replace(microsecond=0).isoformat(),
-        actor=args.actor or "operator",
+        actor=actor or "operator",
     )
     print(watchdog_runner_one_line(row, stale_grace_seconds=60))
     print(f"tmux: {session}:{window_name} pane={pane}")
@@ -3095,6 +3106,7 @@ def codex_session_context(args: argparse.Namespace, store: Store, conn, role_row
         "6. Use --reply-to-sender for delegated role work so the sender is woken through the normal path.",
         "7. Update scratchpad memory only for high-value durable changes: active task, blocker, changed boundary, long-running work, final result, or next action.",
         "8. If no inbox message exists, park and wait for app-server wake. Do not invent work.",
+        supervision_guidance(role).rstrip(),
     ]
     if role == "orchestrator":
         lines.extend(

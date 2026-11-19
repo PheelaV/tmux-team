@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import shlex
+import sys
 from pathlib import Path
 
 from .config import TeamConfig
@@ -39,6 +40,7 @@ def watchdog_run_command(
     name: str,
     interval: str,
     delivery: str,
+    actor: str | None = None,
     role: str | None = None,
     description: str | None = None,
     goal: str | None = None,
@@ -47,9 +49,11 @@ def watchdog_run_command(
     ack_warn_seconds: int | None = None,
     obligation_grace_seconds: int | None = None,
 ) -> list[str]:
-    command = ["tmux-team"]
+    command = [sys.executable, "-I", "-m", "tmux_team.cli"]
     if config_path is not None:
         command.extend(["--config", str(config_path)])
+    if actor:
+        command.extend(["--actor", actor])
     command.extend(
         [
             "watchdog",
@@ -88,6 +92,7 @@ def watchdog_spawn_command(
     name: str,
     interval: str,
     delivery: str,
+    actor: str | None = None,
     role: str | None = None,
     description: str | None = None,
     goal: str | None = None,
@@ -99,21 +104,21 @@ def watchdog_spawn_command(
     use_existing_window: bool = False,
 ) -> list[str]:
     resolved_window_name = watchdog_window_name(window_name)
-    run_command = shlex.join(
-        watchdog_run_command(
-            config_path=config_path,
-            name=name,
-            interval=interval,
-            delivery=delivery,
-            role=role,
-            description=description,
-            goal=goal,
-            notify_role=notify_role,
-            unacked_warn_seconds=unacked_warn_seconds,
-            ack_warn_seconds=ack_warn_seconds,
-            obligation_grace_seconds=obligation_grace_seconds,
-        )
+    command = watchdog_run_command(
+        config_path=config_path,
+        name=name,
+        interval=interval,
+        delivery=delivery,
+        actor=actor,
+        role=role,
+        description=description,
+        goal=goal,
+        notify_role=notify_role,
+        unacked_warn_seconds=unacked_warn_seconds,
+        ack_warn_seconds=ack_warn_seconds,
+        obligation_grace_seconds=obligation_grace_seconds,
     )
+    run_command = shlex.join(["env", f"TMUX_TEAM_TMUX_BIN={tmux_bin}", *command])
     if use_existing_window:
         return [
             tmux_bin,

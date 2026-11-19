@@ -108,6 +108,8 @@ The task events show claims, acknowledgements, completion, and any review decisi
 
 For example, `#1 notify_failed` with `binding_missing`, followed by `#2 submitted`, means the runtime accepted the second wake after the role acquired a binding. A `timeout` records what the sender observed. The runtime may already have accepted the wake. An unfinished attempt appears as `in_progress` while its retry lease is active, then as `outcome_unknown` if no result was recorded. Quiet tasks have no attempts.
 
+A new wake attempt records `transport_permission_denied` when its process lacks permission to access the transport. Inspect the next attempt on the same message after a delivery-enabled watchdog ticks. Older attempts retain their recorded code and error details.
+
 Schema 12 records new attempts as they happen. On older histories, trace reports how many attempts have only an aggregate count when that count is available. Manual role-wide notifications stay in the role history. Run the following query against the runtime database to count recurring failures across messages.
 
 ```sql
@@ -274,6 +276,8 @@ By default, the operator/control plane and orchestrator record milestones. Other
 
 Use `obligation` for long-running role commitments that should not stay as acknowledged inbox tasks for hours.
 
+Before parking on an external decision, artifact, or review, the owner checks for an existing obligation, records the next update or review time, and closes it with evidence. From `tt-control`, `obligation list` shows all owners. A role's unqualified list shows its own commitments.
+
 ```bash
 tmux-team obligation start --role collector --summary "Monitor external run" --goal "Report terminal result" --next-update-in 15m
 tmux-team obligation update <obligation-id> --role collector --summary "Heartbeat ok" --next-update-in 15m
@@ -285,6 +289,8 @@ tmux-team obligation complete <obligation-id> --role collector --summary "Run te
 Paused obligations keep their previous summary, store a pause reason and optional review time, and do not count as overdue. When the review time passes, `watchdog` reports `obligation_review_due`. Use `obligation complete --status cancelled` when the obligation is truly terminal.
 
 Use `watchdog` for built-in durable-state checks and optional pressure delivery.
+
+Bootstrap starts one team-wide delivery runner for a multi-role team with an orchestrator. The default `team-supervision` interval is five minutes. `--no-watchdog` leaves runner setup to the operator. Resume restores runners recorded as running in the snapshot. For a team already in flight, use `watchdog list`, then reuse a delivery-enabled team-wide runner or start one with the example below. In an ACP team use `--delivery control-socket`. Check `watchdog status` for the first run and `trace <message-id>` for the retry on the original message.
 
 ```bash
 tmux-team watchdog

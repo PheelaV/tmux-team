@@ -4,6 +4,10 @@ All notable user-visible changes should be recorded here. Keep migration notes c
 
 ## Unreleased
 
+- Bootstrap starts a visible five-minute delivery watchdog for teams with an orchestrator and at least one other role. It verifies the first check before dispatching the initial goal. Use `--no-watchdog` for manual supervision. Existing teams can use `watchdog start` without restarting their roles.
+- Role startup and recovery now cover outstanding follow-ups and cross-role acceptance. The control agent checks delivery and obligation evidence when reviewing a team. In the operator context, `obligation list` now shows all owners by default.
+- New wake attempts distinguish a transport permission denial from an unavailable transport in `trace`.
+
 - Bootstrap and resume open a live dashboard beside the control pane by default. The base install includes Textual. Use `--no-dashboard` to skip the split. New team panes and windows inherit truecolor even when the launching environment sets `NO_COLOR`.
 - The dashboard and `dashboard --once` show Model, Effort, and Fast for every role. Native Codex settings follow the bound thread, including changes made in the TUI. ACP displays its confirmed adapter settings.
 

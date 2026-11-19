@@ -82,6 +82,18 @@ def main() -> int:
         operator = load_config(config_path).operator.pane
         if operator != restored[0]["id"] or restored[1]["dead"] != "0":
             raise SmokeError("resume did not bind the operator beside the dashboard")
+        with closing(store.connect()) as conn:
+            deadline = time.monotonic() + 10
+            while (
+                conn.execute(
+                    "SELECT COUNT(*) FROM events WHERE type='watchdog.runner_ran' AND ref_id=?",
+                    (bootstrap_mod.TEAM_WATCHDOG,),
+                ).fetchone()[0]
+                < 2
+            ):
+                if time.monotonic() >= deadline:
+                    raise SmokeError("restored watchdog did not record a check")
+                time.sleep(0.1)
     except SmokeError as exc:
         print(f"bootstrap layout smoke failed: {exc}", file=sys.stderr)
         return 1
@@ -202,6 +214,7 @@ def verify_layout(tmux_bin: str, session: str, config_path: Path, role_panes: di
         bootstrap_mod.DEFAULT_CONTROL_WINDOW,
         bootstrap_mod.DEFAULT_APP_SERVER_WINDOW,
         bootstrap_mod.DEFAULT_AGENTS_WINDOW,
+        "tt-watchdogs",
     ]
     if windows != expected_windows:
         raise SmokeError(f"expected windows {expected_windows}, got {windows}")
@@ -304,6 +317,9 @@ def verify_sleep(tmux_bin: str, session: str, config_path: Path) -> None:
         raise SmokeError(f"sleep snapshot session mismatch: {snapshot['tmux']['session']}")
     if set(snapshot["roles"]) != set(DEFAULT_ROLES):
         raise SmokeError(f"sleep snapshot roles mismatch: {sorted(snapshot['roles'])}")
+    runner = snapshot["watchdogs"][bootstrap_mod.TEAM_WATCHDOG]
+    if runner["delivery_method"] != "app-server-turn" or not runner.get("last_run_at"):
+        raise SmokeError("bootstrap watchdog did not record its first delivery-enabled check")
     if snapshot["roles"]["orchestrator"]["app_server"]["thread_id"] != "thread-1":
         raise SmokeError("sleep snapshot did not preserve orchestrator thread id")
 

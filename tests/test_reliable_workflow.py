@@ -232,6 +232,10 @@ can_send_to=["reviewer"]
             self.store.bind_role_app_server(self.conn, "worker", server.endpoint, "worker-thread")
             self.conn.execute("UPDATE wake_requests SET due='2000'")
             self.conn.commit()
+            with patch("tmux_team.store.submit_app_server_wake", side_effect=PermissionError("socket denied")):
+                self.operator.deliver_wake(self.conn, first)
+            self.conn.execute("UPDATE wake_requests SET due='2000' WHERE message_id=?", (first,))
+            self.conn.commit()
             self.operator.deliver_wake(self.conn, first)
             with patch("tmux_team.store.submit_app_server_wake", side_effect=TimeoutError("response lost")):
                 self.operator.deliver_wake(self.conn, second)
@@ -242,7 +246,7 @@ can_send_to=["reviewer"]
         for _ in range(2):
             self.store.claim_next(self.conn, "worker", 60)
         for message_id, failures in (
-            (first, ["binding_missing", None]),
+            (first, ["binding_missing", "transport_permission_denied", None]),
             (second, ["binding_missing", "timeout", None]),
         ):
             self.cli("worker", "inbox", "ack", message_id)

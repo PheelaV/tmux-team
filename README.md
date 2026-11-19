@@ -196,6 +196,10 @@ Bootstrap names the launcher window `tt-control` and starts an isolated `tt-app-
 It opens remote Codex TUIs in `tt-agents`, verifies each role's startup thread, and writes the thread IDs and pane
 targets to `.tmux-team/team.toml`. It queues the initial goal in SQLite and submits a compact wake to Codex.
 
+When the team includes an orchestrator and another role, bootstrap starts `team-supervision` in `tt-watchdogs`. Every five minutes it retries due wakes and reports actionable findings to the orchestrator. Healthy checks run locally. Use `--no-watchdog` if you manage supervision separately. Use `watchdog status team-supervision` to see the last check.
+
+An obligation records a promise that extends beyond a turn. For example, when several workers return evidence at different times, the orchestrator owns the acceptance decision and records when it will check again. Workers keep ordinary implementation steps as inbox tasks and todos.
+
 `--goal` and `--goal-file` seed only the initial operator message to `orchestrator`. Keep them to the objective, boundaries, and success criteria; the orchestrator should decompose that into scoped role inbox messages.
 
 Each spawned role starts with a small tmux-team bootstrap prompt: load the `start-tmux-team` skill, read scratchpad memory, then claim inbox work or park. Scratchpads keep latest operational state near the top so context compression or pane restart does not erase the role's long-term goal.

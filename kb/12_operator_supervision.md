@@ -57,6 +57,14 @@ Live TUI-only state such as `/fast` remains unknown unless explicit config recor
 
 ## Obligations
 
+### Field feedback on unattended fan-out
+
+A live review found four delegated workstreams, a pending external decision described in memory and a milestone, and no obligation owner or dated review in SQLite. Two completed workers had already returned results, but their linked replies were still queued after local socket permission errors. The native permission listener retried its own handoffs. Ordinary work depended on a delivery watchdog, and the team had never started one. The dashboard accurately showed the empty tables.
+
+The control thread started one team-wide delivery runner and sent a correction to the orchestrator. The first check found both outstanding replies. Each trace showed a successful second attempt on the same message, followed by completion. The orchestrator and two affected owners then recorded dated obligations for acceptance and the two outstanding gates. The operator's unfiltered obligation list had also been querying an owner literally named `operator`; it now shows all roles.
+
+New orchestrated teams get a delivery runner during bootstrap. The role contract prompts an owner to record a checkpoint before parking. For future reviews, record the initial message states and failure codes, the correction recipient, and the subsequent attempts, obligation IDs and last runner check. Link the team-specific evidence in a runtime milestone and keep reusable lessons here.
+
 Long-running monitoring must not be hidden as an indefinitely acknowledged inbox task.
 
 `tmux-team obligation` is the durable role-owned state for ongoing commitments:

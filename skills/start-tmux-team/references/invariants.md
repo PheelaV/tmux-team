@@ -184,6 +184,10 @@ The orchestrator should avoid becoming a serial bottleneck for safe prep work.
 
 ## Watchdog Runners
 
+Before parking, record time-bound follow-ups in role-owned obligations. Reuse the same obligation for updates, a dated review while paused, and closure evidence. The orchestrator owns outstanding acceptance across workstreams. Ordinary one-shot work stays in its inbox task.
+
+Bootstrap supplies a five-minute team-wide delivery runner when an orchestrator has teammates, unless the operator requested `--no-watchdog`. During review verify the last tick and trace any due wake retries against their original message IDs. Route corrections from control to the orchestrator and only the affected owners. Record confirmed actions in a milestone.
+
 Watchdog checks are local supervision, not autonomous orchestration.
 
 - Bare `tmux-team watchdog` is a single-shot report-only durable-state checker.

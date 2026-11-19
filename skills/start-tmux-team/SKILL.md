@@ -229,6 +229,8 @@ Use `tmux-team pane capture <role> --lines N --offset N` to inspect live pane ou
 
 Use `tmux-team watchdog` for report-only durable-state checks. Use delivery-enabled `watchdog run --once` or `watchdog start` when findings should create durable inbox pressure and wake a role. Runners are visible panes in `tt-watchdogs`, not role agents; change them with `watchdog update/pause/resume/stop`.
 
+Before parking with a promised follow-up, look up the owner's obligations. Record the next update or pause with a review time, then close the obligation with evidence. After fan-out, the orchestrator owns any remaining integration checkpoint. Bootstrap supplies one team-wide delivery runner unless the operator opts out with `--no-watchdog`. During a supervision review, check its scope, delivery method and last tick. Trace missed replies by their existing message IDs. Send a correction through the orchestrator to the affected owners, then verify the receipts and record the outcome in a milestone.
+
 Use `tmux-team sleep` to snapshot bindings, watchdogs, and launch settings. Use `tmux-team resume` to verify and
 restore saved sessions before reactivating roles. Codex restores the saved thread's permissions.
 

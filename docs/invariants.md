@@ -280,6 +280,8 @@ Message completion is durable state. Conversational completion replies are expli
 
 ## Obligations
 
+Before parking with a commitment that survives the turn, identify its owner, next update or review time, and closure evidence. The orchestrator owns cross-role acceptance until the outstanding evidence or decision is reconciled. Reuse the obligation when the checkpoint changes.
+
 Long-running monitoring work must not be hidden as an indefinitely acknowledged inbox task.
 
 - Use `tmux-team obligation start/update/complete` for ongoing role-owned commitments with expected updates.
@@ -291,6 +293,8 @@ Long-running monitoring work must not be hidden as an indefinitely acknowledged 
 - A role may manage its own obligations. The orchestrator and operator may manage or inspect obligations across roles.
 
 ## Watchdog
+
+Bootstrap provides one visible team-wide delivery runner by default when an orchestrator has teammates. A new default runner must record its first check before initial goal delivery. Preserve an explicit pause or stop of the default runner. Bootstrap supports `--no-watchdog` and sleep/resume follows the saved runner lifecycle.
 
 Watchdog checks are local supervision, not autonomous orchestration.
 

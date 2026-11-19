@@ -33,10 +33,12 @@ from .config import (
     resolve_runtime_dir,
     role_scratchpad_path,
 )
+from .display import watchdog_runner_display_state
 from .service import TeamService
 from .store import Store
 
-ROLE_CONTRACT_VERSION = "2026-11-18.1"
+ROLE_CONTRACT_VERSION = "2026-11-19.1"
+TEAM_WATCHDOG = "team-supervision"
 DEFAULT_ROLES = ("orchestrator", "implementer", "collector", "trainer")
 DEFAULT_AGENT_LAYOUT = "grouped"
 DEFAULT_CONTROL_WINDOW = "tt-control"
@@ -157,6 +159,7 @@ def bootstrap_team(
     allow_dirty_roles: frozenset[str] = frozenset(),
     enable_truecolor: bool = True,
     start_dashboard: bool = True,
+    start_watchdog: bool = True,
     agent_runtime: str = "codex",
     acp_tui_bin: str = "toad",
     acp_agent_command: str | None = None,
@@ -245,6 +248,34 @@ def bootstrap_team(
     shared_dirs = coordination_roots(resolved_runtime_dir, project_root) if managed else ()
     role_control_sockets = {role: control_socket_path(resolved_runtime_dir, role) for role in roles}
     operator_control_socket = resolved_runtime_dir / "acp" / "tt-control.sock"
+    watchdog_command = []
+    if start_watchdog and "orchestrator" in roles and len(roles) > 1:
+        watchdog_command = [
+            sys.executable,
+            "-I",
+            "-m",
+            "tmux_team.cli",
+            "--config",
+            str(config_path),
+            "--actor",
+            "operator",
+            "watchdog",
+            "start",
+            "--name",
+            TEAM_WATCHDOG,
+            "--session",
+            session,
+            "--tmux-bin",
+            tmux_bin,
+            "--interval",
+            "5m",
+            "--notify-role",
+            "orchestrator",
+            "--delivery",
+            runtime.notify_method,
+            "--goal",
+            "Retry missed wakes and escalate overdue team work to the orchestrator",
+        ]
 
     if dry_run:
         role_bindings = dry_run_role_bindings(
@@ -280,6 +311,8 @@ def bootstrap_team(
             start_dashboard=start_dashboard,
         ):
             print(shlex.join(command))
+        if watchdog_command:
+            print(shlex.join(watchdog_command))
         print(
             render_team_config(
                 "tmux-team",
@@ -434,6 +467,8 @@ def bootstrap_team(
             ),
             check=True,
         )
+    if watchdog_command:
+        ensure_team_watchdog(config_path, watchdog_command)
     if goal:
         send_initial_goal(config_path, goal)
 
@@ -1080,6 +1115,31 @@ def label_role_pane_commands(tmux_bin: str, pane: str, role: str) -> list[list[s
     ]
 
 
+def ensure_team_watchdog(config_path: Path, command: list[str]) -> None:
+    store = Store(load_config(config_path))
+    tick = "SELECT COALESCE(MAX(id),0) FROM events WHERE ref_id=? AND type='watchdog.runner_ran'"
+    with closing(store.connect()) as conn:
+        for runner in store.list_watchdog_runners(conn, limit=-1):
+            state = watchdog_runner_display_state(runner, 60)
+            if runner["name"] == TEAM_WATCHDOG and state in ("running", "paused", "stopped"):
+                return
+            if (
+                state == "running"
+                and not runner["scope_role"]
+                and runner["delivery_method"] not in ("none", "report-only", "")
+            ):
+                return
+        previous_tick = conn.execute(tick, (TEAM_WATCHDOG,)).fetchone()[0]
+        run(command, check=True)
+        deadline = time.monotonic() + 10
+        while conn.execute(tick, (TEAM_WATCHDOG,)).fetchone()[0] == previous_tick:
+            if time.monotonic() >= deadline:
+                raise BootstrapError(
+                    f"Watchdog {TEAM_WATCHDOG} did not record its first check. Inspect its pane in tt-watchdogs."
+                )
+            time.sleep(0.1)
+
+
 def send_initial_goal(config_path: Path, goal: str) -> None:
     config = load_config(config_path)
     store = Store(config)
@@ -1524,7 +1584,9 @@ def control_startup_prompt(config_path: Path) -> str:
         "Use the start-tmux-team skill now and read its invariants before operating the team.\n"
         f"The active config is `{config_path}` and is also available through TMUX_TEAM_CONFIG.\n"
         "You are not a managed role. Use `tmux-team status`, `tmux-team send`, and `tmux-team sleep` "
-        "to supervise the team when the human asks. Do not claim role inbox work unless explicitly instructed.\n"
+        "to supervise the team when the human asks. On review, check obligation owners and review times, watchdog "
+        "status and last tick, and trace missed wakes. Send corrections through the orchestrator and verify the "
+        "result in durable state. Do not claim role inbox work unless explicitly instructed.\n"
     )
 
 
@@ -1683,6 +1745,7 @@ def role_startup_prompt(
             "delegated results once with `--reply-to-sender`. When no work remains, end the turn and wait for "
             f"{wake_description}; do not poll or invent work.\n"
             f"{orchestrator_unblock_first_guidance(role)}"
+            f"{supervision_guidance(role)}"
         )
     return (
         f"You are the `{role}` role in a tmux-team managed {agent_description} team.\n"
@@ -1696,6 +1759,7 @@ def role_startup_prompt(
         f"4. If there is no pending message, park and wait for {wake_description}. Do not invent work.\n"
         "5. If a message exists, ack it, compare it against scratchpad boundaries, do the work, update scratchpad only if durable state changed materially, then complete it concisely.\n"
         f"{orchestrator_unblock_first_guidance(role)}"
+        f"{supervision_guidance(role)}"
         f"Use `tmux-team inbox ack <message-id> --role {role}` and `tmux-team inbox complete <message-id> --role {role} ...` for the claimed message.\n"
         "Use `--reply-to-sender` for delegated work results, but not for pure acknowledgement loops.\n"
         "After dispatching delegated work, end the turn and rely on wake delivery; do not poll the inbox.\n"
@@ -1711,7 +1775,23 @@ def role_resume_prompt(role: str, instruction_profile: str = "guided") -> str:
         f"Run `tmux-team memory show --role {role}` to reload durable role state, then `tmux-team inbox next --role {role}`.\n"
         "If there is no pending message, park and wait for app-server wake. Do not invent work.\n"
         f"{orchestrator_unblock_first_guidance(role)}"
+        f"{supervision_guidance(role)}"
     )
+
+
+def supervision_guidance(role: str) -> str:
+    follow_up = (
+        f"Before parking with a promised follow-up, check `tmux-team obligation list --role {role}`. "
+        "Start or update one obligation with its goal and next update. For an external decision, pause it with "
+        "a reason and review time. Close it with evidence when resolved. Keep one-shot steps as inbox todos.\n"
+    )
+    if role == "orchestrator":
+        follow_up += (
+            "After delegating across roles, own the outstanding integration or acceptance checkpoint. "
+            "Verify a delivery watchdog covers it and has ticked. If coverage is missing, coordinate with "
+            "tt-control to restore it and retry existing wakes. Respect an operator's decision to pause supervision.\n"
+        )
+    return follow_up
 
 
 def normalize_instruction_profile(value: str) -> str:

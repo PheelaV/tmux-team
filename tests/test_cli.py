@@ -23,6 +23,7 @@ from tmux_team.bootstrap import (
     configure_session_truecolor,
     default_session_name,
     ensure_start_skill_available,
+    ensure_team_watchdog,
     prepare_role_worktrees,
     render_team_config,
     resolve_tool_executable,
@@ -1734,6 +1735,12 @@ exit 9
         self.assertIn("role=collector", out)
         self.assertIn("state=active", out)
         self.assertIn("next_update_at=", out)
+        code, out, err = self.run_cli("--actor", "operator", "obligation", "list")
+        self.assertEqual(code, 0, err)
+        self.assertIn(obligation_id, out)
+        code, out, err = self.run_cli("--actor", "trainer", "obligation", "list")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn(obligation_id, out)
 
         code, out, err = self.run_cli(
             "obligation",
@@ -3365,6 +3372,8 @@ can_notify = ["orchestrator"]
         self.assertIn("Orchestrator unblock-first rule:", prompt)
         self.assertIn("bounded gated handoff", prompt)
         self.assertIn("approve/cancel/update follow-up", prompt)
+        self.assertIn("obligation list --role orchestrator", prompt)
+        self.assertIn("delivery watchdog", prompt)
 
     def test_compact_startup_prompt_keeps_mandatory_skill_and_role_loop(self) -> None:
         compact = role_startup_prompt("collector", agent_runtime="acp", instruction_profile="compact")
@@ -3404,6 +3413,8 @@ can_notify = ["orchestrator"]
         self.assertIn("tmux set-option -t tt-bootstrap default-terminal tmux-256color", out)
         self.assertIn("tmux set-option -as -t tt-bootstrap terminal-features", out)
         self.assertIn("tmux set-environment -t tt-bootstrap COLORTERM truecolor", out)
+        self.assertIn("watchdog start --name team-supervision", out)
+        self.assertIn("--notify-role orchestrator --delivery app-server-turn", out)
         self.assertIn("set-environment -r -t tt-bootstrap NO_COLOR", out)
         self.assertIn("dashboard --tmux-bin tmux", out)
         self.assertIn("tmux new-window -t tt-bootstrap -n tt-app-server", out)
@@ -3560,6 +3571,40 @@ can_notify = ["orchestrator"]
         self.assertIsNotNone(resolved)
         assert resolved is not None
         self.assertTrue(Path(resolved).samefile(toad))
+
+    def test_bootstrap_supervision_is_optional_and_uses_the_team_transport(self) -> None:
+        args = ("bootstrap", "--project-root", str(self.root), "--dry-run", "--roles")
+        for roles, flags, expected in (
+            ("orchestrator,worker", ("--agent-runtime", "acp"), "control-socket"),
+            ("orchestrator", (), None),
+            ("orchestrator,worker", ("--no-watchdog",), None),
+        ):
+            with self.subTest(roles=roles, flags=flags):
+                code, out, err = self.run_main(*args, roles, *flags)
+                self.assertEqual(code, 0, err)
+                starts = [line for line in out.splitlines() if "watchdog start --name team-supervision" in line]
+                self.assertEqual(len(starts), int(expected is not None))
+                if expected:
+                    self.assertIn(f"--delivery {expected}", starts[0])
+
+    def test_bootstrap_respects_existing_team_watchdog(self) -> None:
+        store = Store(load_config(self.config))
+        with closing(store.connect()) as conn, patch("tmux_team.bootstrap.run") as launch:
+            store.upsert_watchdog_runner(
+                conn,
+                name="custom",
+                interval_seconds=300,
+                state="running",
+                delivery_method="app-server-turn",
+                next_run_at="2099-01-01T00:00:00+00:00",
+            )
+            ensure_team_watchdog(self.config, [])
+            store.stop_watchdog_runner(conn, name="custom")
+            store.upsert_watchdog_runner(conn, name="team-supervision", interval_seconds=300, state="paused")
+            ensure_team_watchdog(self.config, [])
+            store.stop_watchdog_runner(conn, name="team-supervision")
+            ensure_team_watchdog(self.config, [])
+            launch.assert_not_called()
 
     def test_bootstrap_dry_run_can_disable_truecolor(self) -> None:
         generated_config = self.root / ".tmux-team" / "generated.toml"

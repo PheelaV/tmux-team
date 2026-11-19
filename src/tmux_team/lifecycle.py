@@ -1475,6 +1475,7 @@ def resumed_watchdog_new_window_command(
         name=name,
         interval=format_seconds_duration(int(data["interval_seconds"])),
         delivery=str(data.get("delivery_method") or "report-only"),
+        actor=optional_string(data.get("launch_actor")),
         role=str(data["scope_role"]) if data.get("scope_role") else None,
         description=str(data["description"]) if data.get("description") else None,
         goal=str(data["goal"]) if data.get("goal") else None,
@@ -1830,7 +1831,12 @@ def build_watchdog_snapshot(
         if row["state"] not in ("running", "paused"):
             continue
         target = watchdog_targets.get(str(row["name"])) or infer_tmux_target(row["pane"] or "")
+        launch = conn.execute(
+            "SELECT actor FROM events WHERE ref_id=? AND type='watchdog.runner_upserted' AND actor!='resume' ORDER BY id DESC LIMIT 1",
+            (row["name"],),
+        ).fetchone()
         watchdogs[str(row["name"])] = {
+            "launch_actor": launch[0] if launch else None,
             "state": row["state"],
             "interval_seconds": int(row["interval_seconds"]),
             "scope_role": row["scope_role"],

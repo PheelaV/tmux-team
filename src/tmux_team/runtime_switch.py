@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from .acp_tui import ACPControlError, send_control_request, wait_for_acp_tui
-from .bootstrap import acp_role_shell_command
+from .bootstrap import acp_role_shell_command, supervision_guidance
 from .config import load_config, role_scratchpad_path, update_role_capabilities
 from .display import role_capabilities
 from .store import Store
@@ -724,7 +724,7 @@ def recovery_prompt(config, role: str, handoff_path: Path) -> str:
         "Inspect `git status --short` and `git diff --stat`. "
         f"Recover open todos with `tmux-team todo recover --role {role}` and active inbox work with "
         f"`tmux-team inbox next --role {role}`. Verify continuity before changing files and continue "
-        "without repeating completed work."
+        f"without repeating completed work.\n{supervision_guidance(role)}"
     )
 
 

@@ -221,6 +221,7 @@ def bootstrap(root: Path, args: argparse.Namespace) -> None:
         metadata["project"],
         "--session",
         args.session,
+        "--no-watchdog",  # This scenario controls the timing of its own watchdog pressure.
         "--roles",
         ",".join(ROLES),
         "--agent-layout",

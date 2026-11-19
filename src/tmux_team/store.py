@@ -1281,7 +1281,11 @@ class Store:
               window = COALESCE(excluded.window, watchdog_runners.window),
               process_id = COALESCE(excluded.process_id, watchdog_runners.process_id),
               updated_at = excluded.updated_at,
-              next_run_at = excluded.next_run_at,
+              next_run_at = CASE
+                WHEN excluded.state = 'running' AND watchdog_runners.state = 'running'
+                  AND excluded.pane = watchdog_runners.pane AND watchdog_runners.process_id IS NOT NULL
+                  AND watchdog_runners.next_run_at > COALESCE(excluded.next_run_at, '')
+                THEN watchdog_runners.next_run_at ELSE excluded.next_run_at END,
               last_error = NULL,
               paused_reason = CASE WHEN excluded.state = 'paused' THEN watchdog_runners.paused_reason ELSE NULL END,
               paused_at = CASE WHEN excluded.state = 'paused' THEN watchdog_runners.paused_at ELSE NULL END,
@@ -2645,6 +2649,8 @@ def transport_failure_code(exc: BaseException) -> str:
     cause = exc.__cause__ or exc
     if isinstance(cause, TimeoutError):
         return "timeout"
+    if isinstance(cause, PermissionError):
+        return "transport_permission_denied"
     if isinstance(cause, OSError):
         return "transport_unavailable"
     return "provider_error"

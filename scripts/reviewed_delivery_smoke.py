@@ -89,6 +89,7 @@ def scenario(root: Path) -> None:
                 role_yolo=False,
                 role_profile=None,
                 dry_run=False,
+                start_watchdog=False,  # Drive the failed wake and its retry explicitly below.
                 role_worktrees={"collector": collector},
             )
         with config_file.open("a") as stream:
