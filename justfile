@@ -60,7 +60,10 @@ congestion-smoke-test: require-uv
 reviewed-delivery-smoke-test: require-uv
     {{uv_run}} python scripts/reviewed_delivery_smoke.py
 
-integration-test: lint test bootstrap-layout-smoke-test smoke-test one-based-index-smoke-test congestion-smoke-test reviewed-delivery-smoke-test
+relay-smoke-test: require-uv
+    {{uv_run}} python scripts/relay_smoke.py
+
+integration-test: lint test bootstrap-layout-smoke-test smoke-test one-based-index-smoke-test congestion-smoke-test reviewed-delivery-smoke-test relay-smoke-test
 
 docker-smoke-test:
     docker build -f Dockerfile.sandbox -t tmux-team-sandbox .
