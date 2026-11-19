@@ -16,6 +16,7 @@ from tmux_team.cli import main
 from tmux_team.codex_monitor import PermissionMonitor
 from tmux_team.codex_trust import apply_project_trust, matching_projects
 from tmux_team.config import RoleConfig, TeamConfig
+from tmux_team.dashboard import collect_dashboard_snapshot
 from tmux_team.lifecycle import merge_role_launch_options, role_launch_options_from_capabilities
 from tmux_team.store import Store
 
@@ -154,13 +155,45 @@ class CodexPermissionsTests(unittest.TestCase):
         client.reply.assert_not_called()
         self.assertEqual(monitor.conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0], 0)
 
-    def monitor(self):
+    def monitor(self, observe_only=()):
         roles = {role: RoleConfig(role) for role in ("worker", "orchestrator")}
         store = Store(TeamConfig("team", self.root, roles))
         conn = store.connect()
         store.bind_role_app_server(conn, "worker", "unix:///test.sock", "owned")
         self.addCleanup(conn.close)
-        return PermissionMonitor(store, conn, {"owned": "worker"})
+        return PermissionMonitor(store, conn, {"owned": "worker"}, observe_only)
+
+    def test_observed_settings_follow_thread_and_observer_cannot_answer_approvals(self):
+        monitor = self.monitor(observe_only={"owned"})
+        client = Mock()
+
+        def settings():
+            snapshot = collect_dashboard_snapshot(
+                monitor.store, monitor.conn, role_filter="worker", include_pane_preview=False
+            )
+            return tuple(snapshot.roles[0][key] for key in ("model", "effort", "fast"))
+
+        self.assertEqual(settings(), ("unknown", "unknown", "unknown"))
+        monitor.observe_settings("owned", {"model": "initial", "reasoningEffort": "high", "serviceTier": "priority"})
+        self.assertEqual(settings(), ("initial", "high", "on"))
+        update = {
+            "method": "thread/settings/updated",
+            "params": {"threadId": "owned", "threadSettings": {"effort": "medium", "serviceTier": None}},
+        }
+        monitor.handle(client, update)
+        monitor.handle(client, update)
+        self.assertEqual(settings(), ("initial", "medium", "off"))
+        self.assertEqual(
+            monitor.conn.execute("SELECT count(*) FROM events WHERE type='codex.settings_observed'").fetchone()[0], 2
+        )
+        monitor.handle(
+            client, {"method": "item/commandExecution/requestApproval", "id": 1, "params": {"threadId": "owned"}}
+        )
+        client.reply.assert_not_called()
+        self.assertFalse(monitor.can_unblock("owned"))
+        self.assertEqual(monitor.conn.execute("SELECT count(*) FROM messages").fetchone()[0], 0)
+        monitor.store.bind_role_app_server(monitor.conn, "worker", "unix:///test.sock", "replacement")
+        self.assertEqual(settings(), ("unknown", "unknown", "unknown"))
 
     def test_request_replay_is_declined_logged_and_escalated_once_without_tool_arguments(self):
         monitor = self.monitor()

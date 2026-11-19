@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -280,7 +279,6 @@ def bootstrap(root: Path, args: argparse.Namespace) -> None:
         if args.acp_model:
             verify_acp_demo_model(config_path, args.acp_model, timeout=args.acp_startup_timeout)
         verify_acp_demo_options(config_path, args.acp_provider, args.acp_effort, args.acp_fast)
-    start_dashboard_pane(args.session, config_path)
     print("LIVE DEMO BOOTSTRAP STARTED")
     print(f"session: {args.session}")
     print(f"runtime: {args.agent_runtime}")
@@ -777,33 +775,6 @@ def nudge_resumed_watchdog(root: Path) -> None:
     print("interval: 5s")
 
 
-def start_dashboard_pane(session: str, config_path: Path) -> None:
-    source_root = Path(__file__).resolve().parents[1]
-    dashboard_command = (
-        f"uv run --with-editable . --extra dashboard tmux-team --config {shlex.quote(str(config_path))} dashboard"
-    )
-    result = run(
-        [
-            "tmux",
-            "split-window",
-            "-h",
-            "-d",
-            "-P",
-            "-F",
-            "#{pane_id}",
-            "-t",
-            f"{session}:tt-control",
-            "-c",
-            str(source_root),
-            dashboard_command,
-        ]
-    )
-    pane = result.stdout.strip()
-    if pane:
-        run(["tmux", "select-pane", "-t", pane, "-T", "tt-dashboard"], check=False)
-    run(["tmux", "select-layout", "-t", f"{session}:tt-control", "even-horizontal"], check=False)
-
-
 def reset_root(root: Path, force: bool) -> None:
     if root.exists():
         marker = root / MARKER
@@ -885,7 +856,7 @@ def write_goal(root: Path, metadata: dict[str, Any]) -> None:
 
     Required team flow:
     1. Orchestrator records a start milestone and starts an obligation for demo verification with a short next-update window. If an active demo obligation already exists after startup/recovery, reuse it instead of creating another.
-    2. Orchestrator runs operator show, status --verbose, dashboard --once --no-pane-preview, pane list --all, watchdog, and memory show for its own role before dispatching. Confirm status/dashboard show configured Codex launch settings and fast=unknown.
+    2. Orchestrator runs operator show, status --verbose, dashboard --once --no-pane-preview, pane list --all, watchdog, and memory show for its own role before dispatching. Check the role's Model, Effort, and Fast columns in the dashboard.
     3. Orchestrator intentionally exercises watchdog pressure: after the obligation is overdue, run `tmux-team watchdog run --once --name {WATCHDOG_PRESSURE_NAME} --delivery app-server-turn --notify-role orchestrator --description "Live demo pressure check" --goal "Escalate overdue demo obligations"`. Claim the resulting watchdog inbox message for orchestrator and complete it after reconciling the obligation. Do not leave the watchdog pressure message active.
     4. Orchestrator sends a notice-only checkpoint with broadcast --from orchestrator --notice --only implementer,collector.
     5. Orchestrator sends collector exactly one baseline evidence task with --correlation-key {CORRELATION_KEYS["baseline"]}. The collector identifies the minimal failing test command and reports evidence with --reply-to-sender.

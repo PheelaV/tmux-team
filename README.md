@@ -63,7 +63,7 @@ verifier: LIVE DEMO VERIFY OK
 - Runtime-appropriate structured wake delivery: Codex app-server turns or ACP TUI control sockets, never production
   `tmux send-keys`.
 - Per-role scratchpad memory for long-lived state and active-message todos for reset-safe substeps.
-- Operator timelines, obligations, watchdog runners, pane capture, and an optional Textual dashboard.
+- Operator timelines, obligations, watchdog runners, pane capture, and a live Textual dashboard beside the control pane.
 - Sleep/resume snapshots so a team can stop and come back without losing role bindings or watchdog runners.
 
 ![tmux-team live dashboard preview](docs/assets/dashboard_preview.png)
@@ -79,14 +79,6 @@ Install the CLI from GitHub:
 uv tool install git+https://github.com/PheelaV/tmux-team.git
 # or
 pipx install git+https://github.com/PheelaV/tmux-team.git
-```
-
-Install the optional Textual dashboard extra when you want the live operator dashboard:
-
-```bash
-uv tool install "tmux-team[dashboard] @ git+https://github.com/PheelaV/tmux-team.git"
-# or
-pipx install "tmux-team[dashboard] @ git+https://github.com/PheelaV/tmux-team.git"
 ```
 
 The experimental external ACP TUI runtime uses a pinned Toad build with Python 3.14. Base tmux-team
@@ -367,10 +359,9 @@ tmux-team bootstrap --project-root . --role-codex-config collector='model_reason
 tmux-team records Codex launch settings in `team.toml` and sleep snapshots. Resume reuses model, reasoning effort,
 profile, and compatible config overrides. Codex restores permissions from the saved thread. tmux-team verifies that
 thread before reactivating the role and sending its recovery wake. Running watchdogs are reinstantiated on resume.
-After an abrupt shutdown, tmux-team can reconstruct a snapshot from `team.toml` and SQLite. The CLI reports live
-`/fast` state as unknown, so verify it in the resumed pane if it matters.
+After an abrupt shutdown, tmux-team can reconstruct a snapshot from `team.toml` and SQLite. Check the dashboard for the last observed model, reasoning effort, and fast mode of each role.
 
-Bootstrap and resume set tmux truecolor options on the managed session by default: `default-terminal` to `tmux-256color`, RGB terminal features when supported, and `COLORTERM=truecolor`. Use `--no-truecolor` only for unusual terminal stacks that mis-render color.
+Bootstrap and resume enable truecolor throughout the team session. Newly launched panes inherit `TERM=tmux-256color` and `COLORTERM=truecolor` with `NO_COLOR` cleared. Use `--no-truecolor` to keep the existing terminal settings.
 
 The default agent layout is grouped:
 
@@ -437,7 +428,7 @@ tmux-team resume
 tmux-team operator bind --pane %0 --codex-thread-id <thread-id>
 ```
 
-The optional live dashboard is optimized for an operator tmux split: work/supervision and context/history are separate pages, pane preview starts off by default, and local theme plus concise/verbose preferences are stored under `.tmux-team/runtime/dashboard_preferences.json`.
+Bootstrap and resume open the live dashboard to the right of the operator and reuse its pane if present. Pass `--no-dashboard` to skip opening it. The role table shows Model, Effort, and Fast. Native Codex reports settings from the bound thread. ACP uses the options confirmed by its adapter. A missing value appears as `unknown`. The dashboard saves its theme and view preferences in `.tmux-team/runtime/dashboard_preferences.json`.
 
 The important loop is durable and one-message-at-a-time:
 

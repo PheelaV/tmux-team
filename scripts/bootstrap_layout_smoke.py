@@ -8,10 +8,16 @@ import shutil
 import subprocess
 import sys
 import textwrap
+import time
 import tomllib
+from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 
 from tmux_team import bootstrap as bootstrap_mod
+from tmux_team.config import load_config
+from tmux_team.lifecycle import resume_team
+from tmux_team.store import Store
 
 MARKER = ".tmux-team-bootstrap-layout-smoke"
 DEFAULT_ROLES = ("orchestrator", "implementer", "collector", "trainer")
@@ -59,6 +65,23 @@ def main() -> int:
         verify_scratchpads(config_path)
         run_sleep(tmux_bin, config_path, session)
         verify_sleep(tmux_bin, session, config_path)
+        # Cover warm reuse on the normal server and full recovery on the isolated server.
+        previous = list_panes(tmux_bin, session, bootstrap_mod.DEFAULT_CONTROL_WINDOW)
+        if args.one_based_tmux:
+            run([tmux_bin, "kill-session", "-t", session])
+        store = Store(load_config(config_path))
+        with (
+            closing(store.connect()) as conn,
+            patch("tmux_team.lifecycle.wait_for_app_server"),
+            patch("tmux_team.lifecycle.wait_for_loaded_thread"),
+        ):
+            resume_team(store.config, store, conn, tmux_bin=tmux_bin, codex_bin=str(fake_codex), reactivate_roles=False)
+        restored = list_panes(tmux_bin, session, bootstrap_mod.DEFAULT_CONTROL_WINDOW)
+        if len(restored) != 2 or (not args.one_based_tmux and restored != previous):
+            raise SmokeError(f"unexpected control panes after resume: {restored}")
+        operator = load_config(config_path).operator.pane
+        if operator != restored[0]["id"] or restored[1]["dead"] != "0":
+            raise SmokeError("resume did not bind the operator beside the dashboard")
     except SmokeError as exc:
         print(f"bootstrap layout smoke failed: {exc}", file=sys.stderr)
         return 1
@@ -75,7 +98,7 @@ def main() -> int:
     print(f"root: {root}")
     print(f"session: {session}")
     print(
-        "verified: bootstrap creates tt-control, tt-app-server, and one tiled tt-agents window; sleep snapshots TOML and tears down managed windows"
+        "verified: dashboard beside control, truecolor in control/server/role processes, tiled roles, sleep and resume"
     )
     return 0
 
@@ -120,7 +143,8 @@ def write_tmux_wrapper(root: Path) -> Path:
         raise SmokeError("tmux is not installed")
     config = root / "tmux-one-based.conf"
     config.write_text(
-        "set-option -g base-index 1\nset-window-option -g pane-base-index 1\nset-option -g renumber-windows on\n",
+        "set-option -g base-index 1\nset-window-option -g pane-base-index 1\nset-option -g renumber-windows on\n"
+        "set-environment -g NO_COLOR 1\n",
         encoding="utf-8",
     )
     wrapper = root / "bin" / "tmux"
@@ -143,6 +167,7 @@ def write_fake_codex(root: Path) -> Path:
         textwrap.dedent(
             """\
             #!/bin/sh
+            printf '%s %s %s\\n' "$TERM" "$COLORTERM" "${NO_COLOR-unset}" > "$(dirname "$0")/$TMUX_PANE.color"
             printf 'fake codex %s\\n' "$*" >&2
             while :; do
               sleep 60
@@ -189,6 +214,30 @@ def verify_layout(tmux_bin: str, session: str, config_path: Path, role_panes: di
         raise SmokeError(f"expected all role panes alive, got {panes}")
 
     config = tomllib.loads(config_path.read_text(encoding="utf-8"))
+    operator = config["operator"]["pane"]
+    bootstrap_mod.ensure_dashboard_pane(tmux_bin, operator, config_path.parent.parent, config_path)
+    control = run(
+        [tmux_bin, "list-panes", "-t", operator, "-F", "#{pane_id}\t#{pane_top}\t#{pane_left}\t#{@tmux-team-dashboard}"]
+    ).stdout.splitlines()
+    if len(control) != 2:
+        raise SmokeError(f"expected two control window panes, got {control}")
+    left, right = [row.split("\t") for row in control]
+    if left[0] != operator or left[1] != right[1] or int(left[2]) >= int(right[2]) or right[3] != str(config_path):
+        raise SmokeError(f"dashboard is not beside the configured operator: {control}")
+    run([tmux_bin, "resize-window", "-t", operator, "-x", "180", "-y", "40"])
+    deadline = time.monotonic() + 10
+    while True:
+        screen = run([tmux_bin, "capture-pane", "-pt", right[0]]).stdout
+        if all(header in screen for header in ("Model", "Effort", "Fast")):
+            break
+        if time.monotonic() >= deadline:
+            raise SmokeError(f"dashboard table did not render: {screen}")
+        time.sleep(0.1)
+    color_dir = config_path.parents[2] / "bin"
+    server = list_panes(tmux_bin, session, bootstrap_mod.DEFAULT_APP_SERVER_WINDOW)[0]["id"]
+    for pane_id in (operator, server, *role_panes.values()):
+        if (color_dir / f"{pane_id}.color").read_text().strip() != "tmux-256color truecolor unset":
+            raise SmokeError(f"incorrect color environment for {pane_id}")
     config_roles = config.get("roles", {})
     actual_pane_ids = {pane["id"] for pane in panes}
     for role in DEFAULT_ROLES:

@@ -186,7 +186,7 @@ The operator and orchestrator may inspect managed role panes.
 
 - Use `tmux-team status --verbose` first when aggregate counts are unclear. It must show bounded active message summaries from durable state without scraping panes.
 - Use `tmux-team dashboard --once` for a deterministic read-only snapshot of roles, active messages, todos, obligations, milestones, memory excerpts, alerts, and optional pane tails.
-- Use `tmux-team dashboard` for the live Textual operator dashboard only when the optional `tmux-team[dashboard]` extra is installed.
+- Bootstrap and resume open or reuse a live dashboard beside the operator unless launched with `--no-dashboard`. Model, Effort, and Fast must use the current role binding and distinguish unreported values from fast mode being off.
 - Dashboard sections must label provenance. Runtime database rows are authoritative, memory excerpts are prose, and pane previews are best-effort tmux captures with screen-text heuristic status only.
 - Textual dashboard rendering must escape arbitrary memory and pane text as plain text. Captured terminal output must not be treated as trusted Rich markup.
 - The live dashboard should remain keyboard-first: refresh/help, role filter shortcuts, team overview, page switching, concise/verbose item mode, and direct section jumps must work without mouse input. Help must be an overlay, and dashboard sections should be independently focusable/scrollable.
@@ -346,8 +346,8 @@ If a role pane target changes, config must change with it.
 - ACP sleep drains and atomically quiesces every role before snapshot/teardown; any pre-teardown failure unquiesces
   roles and restores their prior state.
 - Resume restores configured Codex model, effort, profile, and compatible config overrides. Permission settings come
-  from the saved thread. TUI-only state such as `/fast` is reported as unknown.
-- Bootstrap and resume set tmux truecolor options on the managed session by default. They should use `tmux-256color`, prefer RGB terminal features when supported, set `COLORTERM=truecolor`, and keep `--no-truecolor` as the opt-out for unusual terminal stacks.
+  from the saved thread. The dashboard records fast mode from the native thread service tier.
+- Bootstrap and resume enable truecolor for all new team processes, including the first control pane. Set `tmux-256color` and `COLORTERM=truecolor`, clear inherited `NO_COLOR`, and support `--no-truecolor` for unusual terminal stacks.
 - Resume must update config/runtime pane and app-server bindings after recreating panes.
 - Resume reactivates roles by default; use `--no-reactivate-roles` when the operator wants to inspect before accepting work.
 - If no graceful sleep snapshot exists after an abrupt host or tmux shutdown, resume must build a recovery snapshot from durable `team.toml` and SQLite runtime state when role thread ids, app-server endpoints, worktrees, and running watchdog rows are available.

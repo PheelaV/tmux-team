@@ -13,13 +13,12 @@ authors = [
   { name = "tmux-team contributors" }
 ]
 dependencies = [
+  "textual>=0.89",
   "tomli-w>=1.0",
 ]
 
 [project.optional-dependencies]
-dashboard = [
-  "textual>=0.89",
-]
+dashboard = []  # Compatibility with existing install commands.
 acp = [
   "batrachian-toad @ git+https://github.com/PheelaV/toad.git@5fc2077706ac44aecf86c0a01e82b72d59155d87 ; python_version >= '3.14'",
 ]

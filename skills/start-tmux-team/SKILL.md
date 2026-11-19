@@ -230,10 +230,9 @@ Use `tmux-team pane capture <role> --lines N --offset N` to inspect live pane ou
 Use `tmux-team watchdog` for report-only durable-state checks. Use delivery-enabled `watchdog run --once` or `watchdog start` when findings should create durable inbox pressure and wake a role. Runners are visible panes in `tt-watchdogs`, not role agents; change them with `watchdog update/pause/resume/stop`.
 
 Use `tmux-team sleep` to snapshot bindings, watchdogs, and launch settings. Use `tmux-team resume` to verify and
-restore saved sessions before reactivating roles. Codex restores the saved thread's permissions. Treat TUI-only
-state such as `/fast` as unknown unless explicit config records it.
+restore saved sessions before reactivating roles. Codex restores the saved thread's permissions.
 
-Bootstrap and resume set tmux truecolor options on the managed session by default. Use `--no-truecolor` only if the operator's terminal stack mis-renders color.
+Bootstrap and resume open the dashboard beside control and enable truecolor for new team panes. Use `--no-dashboard` or `--no-truecolor` when the operator requests it. Check Model, Effort, and Fast in the role table for the last reported runtime settings.
 
 ## Safety Rules
 

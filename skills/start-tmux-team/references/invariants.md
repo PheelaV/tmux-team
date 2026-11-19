@@ -238,6 +238,6 @@ Use `tmux-team sleep` to snapshot role state, pane targets, app-server bindings,
 Use `tmux-team resume` to restore a team from its snapshot or durable runtime state. Native Codex resumes the saved
 thread with its permissions and replays compatible model, effort, profile, and config settings. Confirm the thread
 loaded before rebinding, reactivating, and waking the role. Restore running watchdogs and honor
-`--no-reactivate-roles`. Treat TUI-only settings such as `/fast` as unknown unless explicit config records them.
+`--no-reactivate-roles`.
 
-Bootstrap and resume should set tmux truecolor options on the managed session by default: `tmux-256color`, RGB terminal features when supported, and `COLORTERM=truecolor`. Use `--no-truecolor` only as an operator opt-out for unusual terminal stacks.
+Bootstrap and resume open or reuse one dashboard beside control by default. New team panes and windows inherit truecolor with `NO_COLOR` cleared. The operator can opt out with `--no-dashboard` or `--no-truecolor`. Use the dashboard's Model, Effort, and Fast columns to inspect the last reported settings for each bound role.

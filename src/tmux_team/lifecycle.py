@@ -5,7 +5,7 @@ import shutil
 import sqlite3
 import subprocess
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -20,12 +20,17 @@ from .bootstrap import (
     RoleBinding,
     RoleLaunchOptions,
     acp_role_spawn_command,
+    app_server_shell_command,
     app_server_tmux_commands,
     configure_agent_window,
-    configure_session_truecolor,
+    control_plane_session_command,
     coordination_roots,
+    dashboard_split_command,
+    ensure_control_plane_window,
+    ensure_dashboard_pane,
     is_codex_permission_override,
     label_role_pane,
+    new_window_command,
     normalize_agent_layout,
     permission_monitor_command,
     prepare_grouped_agent_window,
@@ -35,12 +40,20 @@ from .bootstrap import (
     role_resume_spawn_command,
     select_tiled_layout_commands,
     session_truecolor_tmux_commands,
+    tmux_session_exists,
     trust_server_worktrees,
     wait_for_app_server,
     wait_for_loaded_thread,
     write_role_env_files,
 )
-from .config import OperatorConfig, TeamConfig, load_config, update_role_runtime_binding, write_resumed_config
+from .config import (
+    OperatorConfig,
+    TeamConfig,
+    load_config,
+    update_role_runtime_binding,
+    write_operator_config,
+    write_resumed_config,
+)
 from .display import format_seconds_duration
 from .runtime_switch import RuntimeSwitchError, acp_option_capabilities, prepare_runtime_handoff, recovery_prompt
 from .store import Store, utc_now
@@ -53,6 +66,7 @@ from .watchdog_runner import (
 
 APP_SERVER_WINDOW = "tt-app-server"
 CONTROL_PLANE_WINDOW = "tt-control"
+RECOVERY_SHELL = '"${SHELL:-/bin/sh}" -l'
 SLEEP_SCHEMA_VERSION = 1
 ACP_RESUME_POLICIES = ("exact", "handoff")
 
@@ -234,6 +248,7 @@ def resume_team(
     reactivate_roles: bool = True,
     dry_run: bool = False,
     enable_truecolor: bool = True,
+    start_dashboard: bool = True,
 ) -> ResumeResult:
     if config.config_path is None:
         raise LifecycleError("resume requires a config file")
@@ -268,6 +283,7 @@ def resume_team(
             reactivate_roles=reactivate_roles,
             dry_run=dry_run,
             enable_truecolor=enable_truecolor,
+            start_dashboard=start_dashboard,
             requested_policy=acp_resume_policy,
         )
     if shutil.which(codex_bin) is None and not dry_run:
@@ -303,11 +319,15 @@ def resume_team(
     monitor_target = f"{session}:{APP_SERVER_WINDOW}" if start_app_server else None
     root = config.project_root or Path.cwd()
     shared_dirs = coordination_roots(config.runtime_dir, root) if managed else ()
-    commands: list[list[str]] = []
-    if start_app_server:
-        commands.extend(app_server_tmux_commands(tmux_bin, codex_bin, session, endpoint, root, shared_dirs))
-    if enable_truecolor:
-        commands.extend(session_truecolor_tmux_commands(tmux_bin, session))
+    operator = operator_config_from_snapshot(snapshot, fallback=config.operator)
+    control_window = resume_control_window(snapshot, operator)
+    commands = resume_control_commands(tmux_bin, session, root, control_window, enable_truecolor)
+    if start_app_server and not (shutil.which(tmux_bin) and tmux_window_exists(tmux_bin, session, APP_SERVER_WINDOW)):
+        commands.append(
+            new_window_command(
+                tmux_bin, session, APP_SERVER_WINDOW, root, app_server_shell_command(codex_bin, endpoint, shared_dirs)
+            )
+        )
     commands.extend(
         resume_role_tmux_commands(
             tmux_bin,
@@ -325,10 +345,18 @@ def resume_team(
         )
     )
     watchdogs_data = snapshot_watchdog_runners(snapshot)
-    if managed:
+    if start_dashboard:
+        commands.append(dashboard_split_command(tmux_bin, f"{session}:{control_window}", root, config.config_path))
+    if managed or start_dashboard:
         commands.append(
             permission_monitor_command(
-                tmux_bin, config.config_path, endpoint, role_bindings, role_launch_options, monitor_target
+                tmux_bin,
+                config.config_path,
+                endpoint,
+                role_bindings,
+                role_launch_options,
+                monitor_target,
+                observe_settings=start_dashboard,
             )
         )
     commands.extend(
@@ -356,11 +384,19 @@ def resume_team(
             restored_launch_roles=tuple(sorted(role for role, options in role_launch_options.items() if options)),
         )
 
+    control, _ = ensure_control_plane_window(
+        tmux_bin,
+        session,
+        root,
+        control_window,
+        RECOVERY_SHELL,
+        enable_truecolor=enable_truecolor,
+        adopt_current=False,
+        preferred_pane=operator.pane,
+    )
     if start_app_server:
         for command in app_server_tmux_commands(tmux_bin, codex_bin, session, endpoint, root, shared_dirs):
             subprocess_run_lifecycle(command)
-    if enable_truecolor:
-        configure_session_truecolor(tmux_bin, session)
     wait_for_app_server(endpoint, timeout=20.0)
     if start_app_server:
         trust_server_worktrees(endpoint, [b.worktree for b in role_bindings.values()])
@@ -415,7 +451,7 @@ def resume_team(
         role_profile,
         role_launch_options,
         role_scratchpads,
-        operator=operator_config_from_snapshot(snapshot, fallback=config.operator),
+        operator=replace(operator, pane=control),
     )
     write_resumed_config(config.config_path, rendered)
     write_role_env_files(config.config_path, resumed_bindings)
@@ -428,10 +464,18 @@ def resume_team(
         if reactivate_roles:
             store.set_role_state(conn, role, "active", actor="resume")
     conn.commit()
-    if managed:
+    if start_dashboard:
+        ensure_dashboard_pane(tmux_bin, control, root, config.config_path)
+    if managed or start_dashboard:
         subprocess_run_lifecycle(
             permission_monitor_command(
-                tmux_bin, config.config_path, endpoint, resumed_bindings, role_launch_options, monitor_target
+                tmux_bin,
+                config.config_path,
+                endpoint,
+                resumed_bindings,
+                role_launch_options,
+                monitor_target,
+                observe_settings=start_dashboard,
             )
         )
     if reactivate_roles:
@@ -530,6 +574,7 @@ def resume_acp_team(
     reactivate_roles: bool,
     dry_run: bool,
     enable_truecolor: bool,
+    start_dashboard: bool,
     requested_policy: str | None,
 ) -> ResumeResult:
     assert config.config_path is not None
@@ -599,9 +644,10 @@ def resume_acp_team(
 
     session = session or snapshot.get("tmux", {}).get("session") or config.name
     agent_layout = normalize_agent_layout(agent_layout)
-    commands: list[list[str]] = []
-    if enable_truecolor:
-        commands.extend(session_truecolor_tmux_commands(tmux_bin, session))
+    root = config.project_root or Path.cwd()
+    operator = operator_config_from_snapshot(snapshot, fallback=config.operator)
+    control_window = resume_control_window(snapshot, operator)
+    commands = resume_control_commands(tmux_bin, session, root, control_window, enable_truecolor)
     commands.extend(
         resume_acp_role_tmux_commands(
             tmux_bin,
@@ -615,6 +661,8 @@ def resume_acp_team(
         )
     )
     watchdogs_data = snapshot_watchdog_runners(snapshot)
+    if start_dashboard:
+        commands.append(dashboard_split_command(tmux_bin, f"{session}:{control_window}", root, config.config_path))
     commands.extend(
         resume_watchdog_tmux_commands(
             tmux_bin,
@@ -644,8 +692,16 @@ def resume_acp_team(
             restored_launch_roles=(),
         )
 
-    if enable_truecolor:
-        configure_session_truecolor(tmux_bin, session)
+    control, _ = ensure_control_plane_window(
+        tmux_bin,
+        session,
+        root,
+        control_window,
+        RECOVERY_SHELL,
+        enable_truecolor=enable_truecolor,
+        adopt_current=False,
+        preferred_pane=operator.pane,
+    )
     if agent_layout == "grouped":
         prepare_grouped_agent_window(tmux_bin, session, agents_window)
     pause_active_roles(store, conn)
@@ -726,7 +782,10 @@ def resume_acp_team(
             },
         )
 
+    write_operator_config(config.config_path, replace(operator, pane=control))
     write_role_env_files(config.config_path, resumed_bindings)
+    if start_dashboard:
+        ensure_dashboard_pane(tmux_bin, control, root, config.config_path)
     resumed_config = load_config(config.config_path)
     store.config = resumed_config
     store.sync_roles(conn, resumed_config.roles.values())
@@ -1092,6 +1151,23 @@ def _validate_acp_sleep_status(
         )
     if require_resume_capability and policy == "exact" and status.get("resumeSupported") is not True:
         raise LifecycleError(f"ACP role {role!r} does not advertise exact session resume support")
+
+
+def resume_control_window(snapshot: dict, operator: OperatorConfig) -> str:
+    saved = snapshot.get("operator", {}).get("tmux", {}).get("window_name")
+    return saved or operator.capabilities.get("control_window") or CONTROL_PLANE_WINDOW
+
+
+def resume_control_commands(tmux_bin: str, session: str, root: Path, window: str, color: bool) -> list[list[str]]:
+    commands = []
+    exists = shutil.which(tmux_bin) and tmux_session_exists(tmux_bin, session)
+    if not exists:
+        commands.append(control_plane_session_command(tmux_bin, session, root, window, RECOVERY_SHELL, color))
+    if color:
+        commands.extend(session_truecolor_tmux_commands(tmux_bin, session))
+    if exists and not tmux_window_exists(tmux_bin, session, window):
+        commands.append(new_window_command(tmux_bin, session, window, root, RECOVERY_SHELL))
+    return commands
 
 
 def operator_config_from_snapshot(snapshot: dict[str, Any], *, fallback: OperatorConfig) -> OperatorConfig:

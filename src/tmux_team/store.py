@@ -2557,6 +2557,13 @@ class Store:
             (message_id, role, method, state, details, utc_now(), failure_code),
         )
 
+    def codex_thread_settings(self, conn, thread: str) -> dict:
+        row = conn.execute(
+            "SELECT payload_json FROM events WHERE ref_id=? AND type='codex.settings_observed' ORDER BY id DESC LIMIT 1",
+            (thread,),
+        ).fetchone()
+        return json.loads(row[0]) if row else {}
+
     def record_event(
         self,
         conn: sqlite3.Connection,

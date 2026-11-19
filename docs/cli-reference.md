@@ -63,7 +63,7 @@ tmux-team bootstrap \
   --worktree-base-ref HEAD
 ```
 
-Bootstrap sets tmux truecolor options on the managed session by default: `default-terminal` to `tmux-256color`, RGB terminal features when supported, and `COLORTERM=truecolor`. Use `--no-truecolor` only for terminal stacks that mis-render color.
+Bootstrap enables truecolor and clears inherited `NO_COLOR` for the control pane and all subsequent team panes and windows. Use `--no-truecolor` to preserve the existing settings. Already-running processes retain the environment they started with.
 
 ## Status And Inspection
 
@@ -76,7 +76,9 @@ tmux-team status --verbose
 
 `status --verbose` shows bounded active message summaries, open todo counts, obligations, watchdog runners, stale claimed work, and claimed-but-not-acknowledged warnings.
 
-Use `dashboard` for an operator snapshot. `dashboard --once` works in the base install; the live refreshing dashboard requires the optional `tmux-team[dashboard]` extra.
+Bootstrap and resume open one live dashboard beside control by default. Use `--no-dashboard` to skip it. On recovery after losing the entire session, resume creates an operator shell beside the dashboard. Use `dashboard --once` for a plain-text snapshot.
+
+Model, Effort, and Fast appear beside each role in both views. Native Codex reports its current thread settings on attachment and on settings changes. The dashboard keeps the last observation when the thread sleeps and uses explicit launch model and effort before the first observation. Fast is `on` for the priority service tier and `off` when Codex reports the default tier. ACP shows model, effort, and fast mode from its last confirmed adapter options. Unreported values appear as `unknown`.
 
 ```bash
 tmux-team dashboard --once
@@ -462,7 +464,7 @@ tmux-team resume --no-truecolor
 
 Resume verifies saved Codex threads, restores their model, reasoning effort, profile, and compatible config overrides,
 and reinstates running watchdogs. Codex restores permissions from the saved thread. Set permissions when creating new
-role threads with `bootstrap`. Resume reports live TUI-only settings such as `/fast` as unknown.
+role threads with `bootstrap`. The dashboard displays the last service tier reported by each bound thread after reconnection.
 
 Resume also reapplies the default tmux truecolor session options unless `--no-truecolor` is passed.
 

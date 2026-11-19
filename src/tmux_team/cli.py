@@ -498,6 +498,7 @@ def build_parser() -> argparse.ArgumentParser:
     bootstrap.add_argument("--goal", default=None, help="Initial goal body to queue to orchestrator after startup")
     bootstrap.add_argument("--goal-file", default=None, help="Read initial goal body from a file")
     bootstrap.add_argument("--force-config", action="store_true", help="Replace an existing .tmux-team/team.toml")
+    bootstrap.add_argument("--no-dashboard", action="store_true", help="Skip opening the dashboard beside the operator")
     bootstrap.add_argument(
         "--no-start-app-server", action="store_true", help="Use an already-running app-server endpoint"
     )
@@ -947,6 +948,7 @@ def build_parser() -> argparse.ArgumentParser:
     resume.add_argument("--role-instruction-profile", action="append", default=[], metavar="ROLE=PROFILE")
     resume.add_argument("--no-start-app-server", action="store_true", help="Use an already-running app-server endpoint")
     resume.add_argument("--no-reactivate-roles", action="store_true", help="Do not set resumed roles active")
+    resume.add_argument("--no-dashboard", action="store_true", help="Skip opening the dashboard beside the operator")
     resume.add_argument(
         "--no-truecolor",
         action="store_true",
@@ -1078,6 +1080,7 @@ def cmd_bootstrap(args: argparse.Namespace) -> int:
             allow_shared_worktree_groups=shared_worktrees,
             allow_dirty_roles=allow_dirty_roles,
             enable_truecolor=not args.no_truecolor,
+            start_dashboard=not args.no_dashboard,
             dry_run=args.dry_run,
             agent_runtime=args.agent_runtime,
             acp_tui_bin=args.acp_tui_bin,
@@ -2925,6 +2928,7 @@ def cmd_resume(args: argparse.Namespace, store: Store, conn, config) -> int:
         start_app_server=not args.no_start_app_server,
         reactivate_roles=not args.no_reactivate_roles,
         enable_truecolor=not args.no_truecolor,
+        start_dashboard=not args.no_dashboard,
         dry_run=args.dry_run,
     )
     print(f"snapshot: {result.snapshot_path}")

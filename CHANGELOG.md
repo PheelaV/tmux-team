@@ -4,6 +4,9 @@ All notable user-visible changes should be recorded here. Keep migration notes c
 
 ## Unreleased
 
+- Bootstrap and resume open a live dashboard beside the control pane by default. The base install includes Textual. Use `--no-dashboard` to skip the split. New team panes and windows inherit truecolor even when the launching environment sets `NO_COLOR`.
+- The dashboard and `dashboard --once` show Model, Effort, and Fast for every role. Native Codex settings follow the bound thread, including changes made in the TUI. ACP displays its confirmed adapter settings.
+
 - Native Codex bootstrap supports `--codex-permissions balanced`, `--orchestrator-yolo` and operator-configured trusted directory trees. Balanced teams record native review and permission-hook events, escalate blockers and recover stalled turns. Inspect them with `tmux-team codex audit <role>`. [Native Codex permissions](README.md#native-codex-permissions)
 - `tmux-team trace <message-id>` shows task events, linked replies, and individual wake attempts, with JSON output available. Schema 12 preserves new attempts and their failure codes through retries. [Tracing a message](docs/cli-reference.md#tracing-a-message)
 - Completion and a requested linked reply now commit together. Matching retries return the saved result. Delivery-enabled watchdogs retry failed structured wakes and report aged unclaimed work.

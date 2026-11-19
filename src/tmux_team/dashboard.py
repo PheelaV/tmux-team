@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import subprocess
 from collections.abc import Iterable
 from contextlib import closing
@@ -9,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import ClassVar
 
-from .config import TeamConfig, role_scratchpad_path
+from .config import TeamConfig, load_config, role_scratchpad_path
 from .display import (
     format_age,
     format_seconds_duration,
@@ -33,7 +34,21 @@ class DashboardDependencyError(RuntimeError):
     pass
 
 
-ROLE_TABLE_HEADERS = ("role", "state", "pane", "pend", "clmd", "ack", "stale", "todo", "runtime", "active")
+ROLE_TABLE_HEADERS = (
+    "role",
+    "model",
+    "effort",
+    "fast",
+    "state",
+    "pane",
+    "pend",
+    "clmd",
+    "ack",
+    "stale",
+    "todo",
+    "runtime",
+    "active",
+)
 
 
 @dataclass(frozen=True)
@@ -121,6 +136,11 @@ def collect_dashboard_snapshot(
 
         open_todos = sum(todo_counts.values())
         capabilities = role_capabilities(role)
+        observed = {}
+        if role["mode"] != "acp_tui" and not capabilities.get("control_socket"):
+            binding = store.resolve_role_app_server(conn, role_name, role)
+            if binding:
+                observed = store.codex_thread_settings(conn, binding[1])
         role_rows.append(
             {
                 "name": role_name,
@@ -138,6 +158,7 @@ def collect_dashboard_snapshot(
                 "open_todos": open_todos,
                 "active_summary": str(active_summary),
                 "runtime_settings": dashboard_runtime_chips(str(role["mode"]), capabilities),
+                **dashboard_model_settings(str(role["mode"]), capabilities, observed),
             }
         )
 
@@ -331,14 +352,8 @@ def dashboard_codex_chips(capabilities: dict[str, object]) -> str:
     chips: list[str] = []
     if capabilities.get("codex_yolo") is True:
         chips.append("yolo")
-    for key, label in (
-        ("codex_reasoning_effort", "e"),
-        ("codex_model", "m"),
-        ("codex_profile", "p"),
-    ):
-        value = capabilities.get(key)
-        if value:
-            chips.append(f"{label}:{value}")
+    if profile := capabilities.get("codex_profile"):
+        chips.append(f"p:{profile}")
     config_overrides = capabilities.get("codex_config")
     if isinstance(config_overrides, list) and config_overrides:
         chips.append(f"cfg:{len(config_overrides)}")
@@ -356,6 +371,23 @@ def dashboard_runtime_chips(mode: str, capabilities: dict[str, object]) -> str:
         return " ".join(chips)
     codex = dashboard_codex_chips(capabilities)
     return "codex" if codex == "-" else f"codex {codex}"
+
+
+def dashboard_model_settings(mode: str, capabilities: dict, observed: dict) -> dict[str, str]:
+    fast = "unknown"
+    if mode == "acp_tui" or capabilities.get("control_socket"):
+        model, effort = capabilities.get("acp_model"), capabilities.get("acp_effort")
+        options = capabilities.get("acp_config") or {}
+        value = options.get("fast-mode") if isinstance(options, dict) else None
+        if str(value).lower() in {"true", "false"}:
+            fast = "on" if str(value).lower() == "true" else "off"
+    else:
+        model = observed.get("model", capabilities.get("codex_model"))
+        effort = observed.get("reasoningEffort", capabilities.get("codex_reasoning_effort"))
+        if "serviceTier" in observed:
+            tier = observed["serviceTier"]
+            fast = {None: "off", "default": "off", "priority": "on"}.get(tier, str(tier))
+    return {"model": model or "unknown", "effort": effort or "unknown", "fast": fast}
 
 
 def render_dashboard_snapshot(snapshot: DashboardSnapshot, *, provenance: bool = False) -> str:
@@ -432,9 +464,7 @@ def run_textual_dashboard(
         from textual.widgets import DataTable, Footer, Header, Static
     except ImportError as exc:
         raise DashboardDependencyError(
-            "Textual dashboard support is not installed. Install with `uv tool install 'tmux-team[dashboard] @ "
-            "git+https://github.com/PheelaV/tmux-team.git'` or `pipx install 'tmux-team[dashboard] @ "
-            "git+https://github.com/PheelaV/tmux-team.git'`."
+            "The live dashboard requires Textual. Reinstall tmux-team with its dependencies."
         ) from exc
 
     preferences_path = config.runtime_dir / DASHBOARD_PREFERENCES_FILE
@@ -725,8 +755,9 @@ def run_textual_dashboard(
 
         def refresh_dashboard(self) -> None:
             self.persist_dashboard_preferences()
-            store = Store(config)
-            with closing(store.connect()) as conn:
+            store = Store(load_config(config.config_path, config.runtime_dir) if config.config_path else config)
+            with closing(sqlite3.connect(store.db_path.as_uri() + "?mode=ro", uri=True)) as conn:
+                conn.row_factory = sqlite3.Row
                 snapshot = collect_dashboard_snapshot(
                     store,
                     conn,
@@ -898,7 +929,7 @@ def help_text() -> str:
             "Use v to toggle concise/verbose item text. Pane preview is off by default; use the key menu to toggle it.",
             "Use f on a focused role row to filter to that role; escape returns to the team overview.",
             "Role table abbreviations: pend=pending claimable, clmd=claimed, ack=acknowledged, stale=expired claimed, todo=open todos.",
-            "Codex chips: e=reasoning effort, m=model, p=profile, yolo=allow-all role launch.",
+            "Model, Effort and Fast show the last reported thread settings. Unknown means the runtime has not reported a value.",
             "Recent alerts only show live or recent items; older notification failures move to dimmed alert history with age/timestamp.",
             "Press Ctrl-P for the full key menu, including page jumps, section jumps, pane preview, and role shortcuts.",
             "Sources: runtime-db is authoritative; memory-excerpt is prose; pane-capture is best-effort screen text.",
@@ -1011,6 +1042,9 @@ def role_table_rows(snapshot: DashboardSnapshot, *, codex_limit: int, active_lim
     for row in snapshot.roles:
         yield (
             row_text(row, "name"),
+            row_text(row, "model"),
+            row_text(row, "effort"),
+            row_text(row, "fast"),
             row_text(row, "state"),
             row_text(row, "pane"),
             row_text(row, "pending"),
@@ -1034,6 +1068,9 @@ def textual_role_table_rows(
     for row in snapshot.roles:
         yield (
             text_cls.from_markup(role_text(row_text(row, "name"), True, palette)),
+            text_cls(row_text(row, "model")),
+            text_cls(row_text(row, "effort")),
+            text_cls(row_text(row, "fast")),
             text_cls.from_markup(state_text(row_text(row, "state"), True, palette)),
             text_cls.from_markup(id_text(row_text(row, "pane"), True, palette)),
             row_text(row, "pending"),

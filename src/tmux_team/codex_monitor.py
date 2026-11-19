@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import logging
 import sqlite3
-import sys
 import time
 import uuid
 from contextlib import closing, suppress
@@ -30,10 +30,11 @@ WAIT_GRACE_SECONDS = 120
 
 
 class PermissionMonitor:
-    def __init__(self, store, conn, threads):
+    def __init__(self, store, conn, threads, observe_only=()):
         self.store = store
         self.conn = conn
         self.threads = threads
+        self.observe_only = frozenset(observe_only)
         self.requests = {}
         self.waiting = {}
         self.recoveries = {}
@@ -49,6 +50,8 @@ class PermissionMonitor:
                 self.recoveries.pop(key, None)
 
     def can_unblock(self, thread):
+        if thread in self.observe_only:
+            return False
         role = self.threads[thread]
         row = self.store.get_role(self.conn, role)
         if row is None or row["state"] != "active" or row["mode"] == "acp_tui":
@@ -195,6 +198,19 @@ class PermissionMonitor:
                 self.record(self.threads[thread], "recovery_started", {**data, "new_turn_id": result["turn"]["id"]})
             del self.recoveries[thread, turn]
 
+    def observe_settings(self, thread, settings):
+        observed = {key: settings[key] for key in ("model", "reasoningEffort", "serviceTier") if key in settings}
+        if "effort" in settings:
+            observed["reasoningEffort"] = settings["effort"]
+        if observed:
+            with message_transaction(self.conn) as exports:
+                previous = self.store.codex_thread_settings(self.conn, thread)
+                current = previous | observed
+                if current != previous:
+                    self.store.record_event(
+                        self.conn, "codex.settings_observed", "codex", thread, current, after_commit=exports
+                    )
+
     def handle(self, client, message):
         params = message.get("params") or {}
         thread = params.get("threadId")
@@ -202,6 +218,11 @@ class PermissionMonitor:
             return
         role = self.threads[thread]
         method = message.get("method")
+        if method == "thread/settings/updated":
+            self.observe_settings(thread, params.get("threadSettings") or {})
+            return
+        if thread in self.observe_only:
+            return
         data = {"thread_id": thread, "turn_id": params.get("turnId")}
         if method == "thread/status/changed":
             self.status(thread, params["status"], client)
@@ -259,12 +280,15 @@ class PermissionMonitor:
                                 result = client.request("thread/resume", {"threadId": thread, "excludeTurns": True})
                                 if result["thread"].get("id") != thread:
                                     raise AppServerError("unexpected Codex subscription binding")
-                                self.record(self.threads[thread], "listener_attached", {"thread_id": thread})
-                                self.status(thread, result["thread"]["status"], client)
+                                self.observe_settings(thread, result)
+                                if thread not in self.observe_only:
+                                    self.record(self.threads[thread], "listener_attached", {"thread_id": thread})
+                                    self.status(thread, result["thread"]["status"], client)
                                 attached.add(thread)
                             self.check_waits(client)
                             self.dispatch_recoveries(client, attached)
-                            TeamService(self.store).retry_wakes(self.conn, None, sender="permission-monitor")
+                            if self.threads.keys() - self.observe_only:
+                                TeamService(self.store).retry_wakes(self.conn, None, sender="permission-monitor")
                             refresh = time.monotonic() + 10
                             backoff = 1
                         message = client.next_event(max(0, refresh - time.monotonic()))
@@ -273,22 +297,30 @@ class PermissionMonitor:
             except (OSError, AppServerError, sqlite3.OperationalError) as exc:
                 self.conn.rollback()
                 with suppress(sqlite3.OperationalError, OSError):
-                    for thread in attached:
+                    for thread in attached - self.observe_only:
                         self.record(self.threads[thread], "listener_disconnected", {"thread_id": thread})
                 LOG.warning("Permission listener reconnecting (%s)", type(exc).__name__)
                 time.sleep(backoff)
                 backoff = min(30, 2 * backoff)
 
 
-def listen(config_path: Path, endpoint: str, threads: dict[str, str]) -> None:
+def listen(config_path: Path, endpoint: str, threads: dict[str, str], observe_only=()) -> None:
     store = Store(load_config(config_path))
     with closing(store.connect()) as conn:
         conn.commit()
-        PermissionMonitor(store, conn, threads).listen(endpoint)
+        PermissionMonitor(store, conn, threads, observe_only).listen(endpoint)
 
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     # The launcher supplies its discovered bindings. Never subscribe to every
     # thread on a shared app-server, even if other threads use the same cwd.
-    listen(Path(sys.argv[1]), sys.argv[2], dict(value.split("=", 1) for value in sys.argv[3:]))
+    parser = argparse.ArgumentParser()
+    parser.add_argument("config", type=Path)
+    parser.add_argument("endpoint")
+    parser.add_argument("bindings", nargs="*")
+    parser.add_argument("--observe-only", action="append", default=[], metavar="THREAD=ROLE")
+    args = parser.parse_args()
+    observers = dict(value.split("=", 1) for value in args.observe_only)
+    managed = dict(value.split("=", 1) for value in args.bindings)
+    listen(args.config, args.endpoint, managed | observers, observers)

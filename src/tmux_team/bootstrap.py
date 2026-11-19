@@ -45,6 +45,7 @@ DEFAULT_AGENTS_WINDOW = "tt-agents"
 AGENT_LAYOUTS = ("grouped", "separate-windows")
 AGENT_RUNTIMES = ("codex", "acp")
 ROLE_PANE_OPTION = "@tmux-team-role"
+DASHBOARD_PANE_OPTION = "@tmux-team-dashboard"
 TT_PREFIX = "tt-"
 CODEX_RESUME_PERMISSION_KEYS = {
     "approval_policy",
@@ -155,6 +156,7 @@ def bootstrap_team(
     allow_shared_worktree_groups: tuple[frozenset[str], ...] = (),
     allow_dirty_roles: frozenset[str] = frozenset(),
     enable_truecolor: bool = True,
+    start_dashboard: bool = True,
     agent_runtime: str = "codex",
     acp_tui_bin: str = "toad",
     acp_agent_command: str | None = None,
@@ -275,6 +277,7 @@ def bootstrap_team(
             agent_runtime=agent_runtime,
             operator_control_socket=operator_control_socket,
             shared_dirs=shared_dirs,
+            start_dashboard=start_dashboard,
         ):
             print(shlex.join(command))
         print(
@@ -287,7 +290,9 @@ def bootstrap_team(
                 role_profile,
                 role_launch_options,
                 role_scratchpad_values,
-                operator=operator_config(f"{session}:{control_window}", agent_runtime, operator_control_socket),
+                operator=operator_config(
+                    f"{session}:{control_window}", agent_runtime, operator_control_socket, control_window
+                ),
                 agent_runtime=agent_runtime,
                 acp_tui_bin=acp_tui_bin,
                 acp_agent_command=acp_agent_command,
@@ -341,12 +346,13 @@ def bootstrap_team(
         operator_control_socket,
     )
     operator_pane, operator_started = ensure_control_plane_window(
-        tmux_bin, session, project_root, control_window, operator_command
+        tmux_bin, session, project_root, control_window, operator_command, enable_truecolor=enable_truecolor
     )
     operator = operator_config(
         operator_pane,
         agent_runtime if operator_started else None,
         operator_control_socket,
+        control_window,
     )
     if runtime.uses_control_socket and operator_started:
         operator = initialize_acp_control_agent(
@@ -355,8 +361,6 @@ def bootstrap_team(
             config_path,
             acp_initial_config,
         )
-    if enable_truecolor:
-        configure_session_truecolor(tmux_bin, session)
     if start_app_server and runtime.uses_app_server:
         for command in app_server_tmux_commands(tmux_bin, codex_bin, session, endpoint, project_root, shared_dirs):
             run(command, check=True)
@@ -414,10 +418,20 @@ def bootstrap_team(
     write_role_env_files(config_path, role_bindings)
     write_role_scratchpads(config_path, initial_goal=goal)
 
-    if managed:
+    if start_dashboard:
+        ensure_dashboard_pane(tmux_bin, operator_pane, project_root, config_path)
+    if managed or (runtime.uses_app_server and start_dashboard):
         target = f"{session}:{DEFAULT_APP_SERVER_WINDOW}" if start_app_server else None
         run(
-            permission_monitor_command(tmux_bin, config_path, endpoint, role_bindings, role_launch_options, target),
+            permission_monitor_command(
+                tmux_bin,
+                config_path,
+                endpoint,
+                role_bindings,
+                role_launch_options,
+                target,
+                observe_settings=start_dashboard,
+            ),
             check=True,
         )
     if goal:
@@ -456,6 +470,7 @@ def dry_run_tmux_commands(
     agent_runtime: str,
     operator_control_socket: Path,
     shared_dirs: tuple[Path, ...] = (),
+    start_dashboard: bool = True,
 ) -> list[list[str]]:
     control_command = control_agent_shell_command(
         agent_runtime,
@@ -467,7 +482,9 @@ def dry_run_tmux_commands(
         operator_control_socket,
     )
     commands: list[list[str]] = [
-        control_plane_session_command(tmux_bin, session, project_root, control_window, control_command)
+        control_plane_session_command(
+            tmux_bin, session, project_root, control_window, control_command, enable_truecolor
+        )
     ]
     if enable_truecolor:
         commands.extend(session_truecolor_tmux_commands(tmux_bin, session))
@@ -520,11 +537,21 @@ def dry_run_tmux_commands(
         commands.extend(label_role_pane_commands(tmux_bin, pane, role))
         if agent_layout == "grouped" and index > 0:
             commands.extend(select_tiled_layout_commands(tmux_bin, session, agents_window))
-    if any(o.balanced for o in role_launch_options.values()):
+    if any(o.balanced for o in role_launch_options.values()) or (agent_runtime == "codex" and start_dashboard):
         target = f"{session}:{DEFAULT_APP_SERVER_WINDOW}" if start_app_server else None
         commands.append(
-            permission_monitor_command(tmux_bin, config_path, endpoint, role_bindings, role_launch_options, target)
+            permission_monitor_command(
+                tmux_bin,
+                config_path,
+                endpoint,
+                role_bindings,
+                role_launch_options,
+                target,
+                observe_settings=start_dashboard,
+            )
         )
+    if start_dashboard:
+        commands.append(dashboard_split_command(tmux_bin, f"{session}:{control_window}", project_root, config_path))
     return commands
 
 
@@ -533,6 +560,7 @@ def session_truecolor_tmux_commands(tmux_bin: str, session: str) -> list[list[st
         [tmux_bin, "set-option", "-t", session, "default-terminal", "tmux-256color"],
         [tmux_bin, "set-option", "-as", "-t", session, "terminal-features", ",*:RGB"],
         [tmux_bin, "set-environment", "-t", session, "COLORTERM", "truecolor"],
+        [tmux_bin, "set-environment", "-r", "-t", session, "NO_COLOR"],
     ]
 
 
@@ -546,7 +574,8 @@ def configure_session_truecolor(tmux_bin: str, session: str) -> None:
     feature_result = run(commands[1], check=False)
     if feature_result.returncode != 0:
         run(session_truecolor_fallback_command(tmux_bin, session), check=False)
-    run(commands[2], check=False)
+    for command in commands[2:]:
+        run(command, check=True)
 
 
 def app_server_tmux_commands(
@@ -571,26 +600,108 @@ def ensure_control_plane_window(
     project_root: Path,
     control_window: str,
     command: str,
-) -> tuple[str | None, bool]:
+    *,
+    enable_truecolor: bool = True,
+    adopt_current: bool = True,
+    preferred_pane: str | None = None,
+) -> tuple[str, bool]:
     if not tmux_session_exists(tmux_bin, session):
-        run(control_plane_session_command(tmux_bin, session, project_root, control_window, command), check=True)
+        run(
+            control_plane_session_command(tmux_bin, session, project_root, control_window, command, enable_truecolor),
+            check=True,
+        )
+        if enable_truecolor:
+            configure_session_truecolor(tmux_bin, session)
         pane = first_pane_id(tmux_bin, f"{session}:{control_window}") or f"{session}:{control_window}"
         return pane, True
 
-    current_session = detect_current_tmux_session(tmux_bin)
-    if current_session == session:
+    if enable_truecolor:
+        configure_session_truecolor(tmux_bin, session)
+    if adopt_current and detect_current_tmux_session(tmux_bin) == session:
         current_window_id = detect_current_tmux_window_id(tmux_bin)
         if current_window_id:
             run([tmux_bin, "rename-window", "-t", current_window_id, control_window], check=True)
             pane = detect_current_tmux_pane_id(tmux_bin) or first_pane_id(tmux_bin, current_window_id)
-            return pane, False
+            return pane or current_window_id, False
 
     if not tmux_window_exists(tmux_bin, session, control_window):
         run(new_window_command(tmux_bin, session, control_window, project_root, command), check=True)
         pane = first_pane_id(tmux_bin, f"{session}:{control_window}") or f"{session}:{control_window}"
         return pane, True
-    pane = first_pane_id(tmux_bin, f"{session}:{control_window}") or f"{session}:{control_window}"
-    return pane, False
+    target = f"{session}:{control_window}"
+    rows = run(
+        [tmux_bin, "list-panes", "-t", target, "-F", f"#{{pane_id}}\t#{{{DASHBOARD_PANE_OPTION}}}\t#{{pane_title}}"],
+        check=True,
+    ).stdout.splitlines()
+    candidates = [
+        pane for pane, marker, title in (row.split("\t", 2) for row in rows) if not marker and title != "tt-dashboard"
+    ]
+    if candidates:
+        return preferred_pane if preferred_pane in candidates else candidates[0], False
+    # The operator may have closed their pane while leaving the dashboard open.
+    pane = run(
+        [tmux_bin, "split-window", "-bdhP", "-F", "#{pane_id}", "-t", target, "-c", str(project_root), command],
+        check=True,
+    )
+    return pane.stdout.strip(), True
+
+
+def dashboard_argv(tmux_bin: str, config_path: Path) -> list[str]:
+    # Use the interpreter that owns this installation, including in uv/pipx environments.
+    return [
+        sys.executable,
+        "-I",
+        "-m",
+        "tmux_team.cli",
+        "--config",
+        str(config_path),
+        "dashboard",
+        "--tmux-bin",
+        tmux_bin,
+    ]
+
+
+def dashboard_split_command(tmux_bin: str, target: str, root: Path, config_path: Path) -> list[str]:
+    return [
+        tmux_bin,
+        "split-window",
+        "-dhP",
+        "-F",
+        "#{pane_id}",
+        "-t",
+        target,
+        "-c",
+        str(root),
+        *dashboard_argv(tmux_bin, config_path),
+    ]
+
+
+def ensure_dashboard_pane(tmux_bin: str, target: str, root: Path, config_path: Path) -> None:
+    marker = str(config_path)
+    panes = run(
+        [
+            tmux_bin,
+            "list-panes",
+            "-t",
+            target,
+            "-F",
+            f"#{{pane_id}}\t#{{pane_dead}}\t#{{{DASHBOARD_PANE_OPTION}}}\t#{{pane_title}}",
+        ],
+        check=True,
+    )
+    for line in panes.stdout.splitlines():
+        pane, dead, owner, title = line.split("\t", 3)
+        if owner == marker or (not owner and title == "tt-dashboard"):
+            if dead == "0":
+                return
+            run(
+                [tmux_bin, "respawn-pane", "-t", pane, "-c", str(root), *dashboard_argv(tmux_bin, config_path)],
+                check=True,
+            )
+            return
+    pane = run(dashboard_split_command(tmux_bin, target, root, config_path), check=True).stdout.strip()
+    run([tmux_bin, "set-option", "-p", "-t", pane, DASHBOARD_PANE_OPTION, marker], check=True)
+    run([tmux_bin, "select-pane", "-t", pane, "-T", "tt-dashboard"], check=True)
 
 
 def start_role_panes_and_discover_threads(
@@ -732,8 +843,10 @@ def start_acp_role_panes(
     return role_bindings
 
 
-def operator_config(pane: str | None, agent_runtime: str | None, control_socket: Path) -> OperatorConfig:
-    capabilities: dict[str, object] = {}
+def operator_config(
+    pane: str | None, agent_runtime: str | None, control_socket: Path, control_window: str = DEFAULT_CONTROL_WINDOW
+) -> OperatorConfig:
+    capabilities: dict[str, object] = {"control_window": control_window}
     if agent_runtime:
         capabilities["agent_runtime"] = agent_runtime
     if agent_runtime == "acp":
@@ -1337,7 +1450,11 @@ def control_plane_session_command(
     cwd: Path,
     window: str,
     command: str,
+    enable_truecolor: bool = True,
 ) -> list[str]:
+    if enable_truecolor:
+        # The first pane starts before its session environment can be configured.
+        command = f"env -u NO_COLOR TERM=tmux-256color COLORTERM=truecolor {command}"
     return [tmux_bin, "new-session", "-d", "-s", session, "-n", window, "-c", str(cwd), command]
 
 
@@ -1432,11 +1549,18 @@ def trust_server_worktrees(endpoint: str, paths: list[Path]) -> None:
             apply_project_trust(client, targets)
 
 
-def permission_monitor_command(tmux_bin, config_path, endpoint, bindings, options, target=None):
+def permission_monitor_command(
+    tmux_bin, config_path, endpoint, bindings, options, target=None, *, observe_settings=False
+):
     roles = [role for role in bindings if options.get(role, RoleLaunchOptions()).balanced]
     args = [sys.executable, "-I", "-m", "tmux_team.codex_monitor", str(config_path), endpoint]
     args.extend(f"{bindings[role].thread_id}={role}" for role in roles)
-    return [tmux_bin, "split-window", "-d", "-t", target or bindings[roles[0]].pane, shlex.join(args)]
+    if observe_settings:
+        for role, binding in bindings.items():
+            if role not in roles:
+                args.extend(["--observe-only", f"{binding.thread_id}={role}"])
+    fallback = bindings[roles[0]] if roles else next(iter(bindings.values()))
+    return [tmux_bin, "split-window", "-d", "-t", target or fallback.pane, shlex.join(args)]
 
 
 def app_server_shell_command(codex_bin: str, endpoint: str, shared_dirs: tuple[Path, ...] = ()) -> str:

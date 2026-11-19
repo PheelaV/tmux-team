@@ -35,6 +35,7 @@ from tmux_team.dashboard import (
     DashboardSnapshot,
     collect_dashboard_snapshot,
     dashboard_codex_chips,
+    dashboard_model_settings,
     dashboard_runtime_chips,
     format_alert_line,
     format_milestone_line,
@@ -896,7 +897,7 @@ runtime_dir = "{other_runtime}"
             }
         )
 
-        self.assertEqual(chips, "yolo e:high m:gpt-5.5 p:team-role cfg:2")
+        self.assertEqual(chips, "yolo p:team-role cfg:2")
         self.assertNotIn("fast", chips)
         self.assertEqual(dashboard_codex_chips({}), "-")
 
@@ -907,7 +908,17 @@ runtime_dir = "{other_runtime}"
         )
         self.assertEqual(
             dashboard_runtime_chips("app_server_remote_tui", {"codex_model": "gpt-5.5"}),
-            "codex m:gpt-5.5",
+            "codex",
+        )
+        self.assertEqual(
+            dashboard_model_settings(
+                "acp_tui", {"acp_model": "example", "acp_effort": "high", "acp_config": {"fast-mode": False}}, {}
+            ),
+            {"model": "example", "effort": "high", "fast": "off"},
+        )
+        self.assertEqual(
+            dashboard_model_settings("app_server_remote_tui", {"codex_model": "configured"}, {}),
+            {"model": "configured", "effort": "unknown", "fast": "unknown"},
         )
 
     def test_dashboard_concise_rows_keep_key_state_without_full_detail(self) -> None:
@@ -3393,6 +3404,8 @@ can_notify = ["orchestrator"]
         self.assertIn("tmux set-option -t tt-bootstrap default-terminal tmux-256color", out)
         self.assertIn("tmux set-option -as -t tt-bootstrap terminal-features", out)
         self.assertIn("tmux set-environment -t tt-bootstrap COLORTERM truecolor", out)
+        self.assertIn("set-environment -r -t tt-bootstrap NO_COLOR", out)
+        self.assertIn("dashboard --tmux-bin tmux", out)
         self.assertIn("tmux new-window -t tt-bootstrap -n tt-app-server", out)
         self.assertIn("tmux new-window -t tt-bootstrap -n tt-agents", out)
         self.assertIn("tmux split-window -t tt-bootstrap:tt-agents", out)
@@ -3564,6 +3577,7 @@ can_notify = ["orchestrator"]
             "--roles",
             "orchestrator",
             "--no-truecolor",
+            "--no-dashboard",
             "--dry-run",
         )
 
@@ -3571,6 +3585,8 @@ can_notify = ["orchestrator"]
         self.assertNotIn("tmux-256color", out)
         self.assertNotIn("terminal-features", out)
         self.assertNotIn("COLORTERM truecolor", out)
+        self.assertNotIn("dashboard --tmux-bin", out)
+        self.assertNotIn("tmux_team.codex_monitor", out)
         self.assertFalse(generated_config.exists())
 
     def test_configure_session_truecolor_falls_back_for_old_tmux(self) -> None:
@@ -4016,6 +4032,7 @@ acp_resume_supported = true
         self.assertIn("tmux set-option -t tt default-terminal tmux-256color", out)
         self.assertIn("tmux set-option -as -t tt terminal-features", out)
         self.assertIn("tmux set-environment -t tt COLORTERM truecolor", out)
+        self.assertIn("dashboard --tmux-bin tmux", out)
         self.assertNotIn("--dangerously-bypass-approvals-and-sandbox", out)
         self.assertIn("--model gpt-5.5", out)
         self.assertIn('model_reasoning_effort="xhigh"', out)
@@ -4042,12 +4059,15 @@ acp_resume_supported = true
         self.write_remote_tui_config()
         self.write_sleep_snapshot()
 
-        code, out, err = self.run_cli("resume", "--dry-run", "--no-start-app-server", "--no-truecolor")
+        code, out, err = self.run_cli(
+            "resume", "--dry-run", "--no-start-app-server", "--no-truecolor", "--no-dashboard"
+        )
 
         self.assertEqual(code, 0, err)
         self.assertNotIn("tmux-256color", out)
         self.assertNotIn("terminal-features", out)
         self.assertNotIn("COLORTERM truecolor", out)
+        self.assertNotIn("dashboard --tmux-bin", out)
 
     def test_resume_dry_run_reinstantiates_watchdogs_from_sleep_snapshot(self) -> None:
         self.write_remote_tui_config()
