@@ -261,16 +261,21 @@ class TeamService:
             )
         return result
 
-    def retry_wakes(self, conn, scope_role, notify_target=None, *, sender=None) -> None:
+    def retry_wakes(self, conn, scope_role, notify_target=None, *, sender=None, permission_failures_only=False) -> None:
         rows = conn.execute(
             """SELECT w.message_id FROM wake_requests w JOIN messages m ON m.id=w.message_id
                JOIN roles r ON r.name=m.recipient WHERE w.due<=? AND r.state='active'
                AND m.state IN ('queued','notified','retrying')
+               AND (NOT ? OR EXISTS (
+                 SELECT 1 FROM notifications n WHERE n.message_id=w.message_id AND n.attempt=w.attempts
+                   AND n.failure_code='transport_permission_denied'
+                   AND n.method IN ('app-server-turn','control-socket')))
                AND (? IS NULL OR m.sender=?)
                AND (? IS NULL OR m.recipient=? OR (m.sender=? AND m.recipient=?))
                ORDER BY w.due,w.message_id LIMIT 100""",
             (
                 utc_now(),
+                permission_failures_only,
                 sender,
                 sender,
                 scope_role,

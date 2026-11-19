@@ -17,7 +17,7 @@ from pathlib import Path
 from . import __version__
 from .acp_providers import resolve_acp_provider
 from .acp_tui import ACPControlError, control_socket_path, send_control_request
-from .app_server import AppServerError
+from .app_server import AppServerClient, AppServerError
 from .bootstrap import (
     AGENT_LAYOUTS,
     AGENT_RUNTIMES,
@@ -57,6 +57,14 @@ from .dashboard import (
     collect_dashboard_snapshot,
     render_dashboard_snapshot,
     run_textual_dashboard,
+)
+from .dispatcher import (
+    bind_dispatcher,
+    deliver_notice,
+    dispatch_problems,
+    dispatch_status,
+    dispatcher_target,
+    retry_dispatches,
 )
 from .display import (
     format_age,
@@ -167,7 +175,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.command == "dashboard":
                 return cmd_dashboard(args, store, conn, config)
             if args.command == "operator":
-                return cmd_operator(args, config)
+                return cmd_operator(args, config, conn)
             if args.command == "ext":
                 return cmd_ext(args, config)
 
@@ -335,6 +343,14 @@ def build_parser() -> argparse.ArgumentParser:
     operator_bind.add_argument("--codex-thread-id", help="Operator Codex thread id, when known")
     operator_bind.add_argument("--tmux-bin", default="tmux")
     operator_sub.add_parser("show", help="Show operator recovery metadata")
+    dispatch_bind = operator_sub.add_parser("bind-dispatcher", help="Bind future handoffs to a verified Codex thread")
+    dispatch_bind.add_argument("thread", help="Launching Codex thread UUID")
+    dispatch_bind.add_argument("--endpoint", help="Launching Codex app-server endpoint, defaults to its local daemon")
+    dispatch_retry = operator_sub.add_parser("retry-dispatch", help="Retry a handoff or check an ambiguous receipt")
+    dispatch_retry.add_argument("notice", help="Notice UUID from operator show")
+    dispatch_retry.add_argument(
+        "--confirmed-absent", action="store_true", help="Resubmit after verifying an ambiguous notice never arrived"
+    )
 
     ext = subparsers.add_parser("ext", help="Inspect tmux-team extensions")
     ext_sub = ext.add_subparsers(dest="ext_command", required=True)
@@ -501,6 +517,12 @@ def build_parser() -> argparse.ArgumentParser:
     bootstrap.add_argument("--force-config", action="store_true", help="Replace an existing .tmux-team/team.toml")
     bootstrap.add_argument("--no-dashboard", action="store_true", help="Skip opening the dashboard beside the operator")
     bootstrap.add_argument("--no-watchdog", action="store_true", help="Skip the default team supervision watchdog")
+    bootstrap.add_argument(
+        "--dispatcher-thread", help="Codex thread for operator handoffs, defaults to CODEX_THREAD_ID"
+    )
+    bootstrap.add_argument(
+        "--dispatcher-endpoint", help="Override the launching Codex account's local app-server endpoint"
+    )
     bootstrap.add_argument(
         "--no-start-app-server", action="store_true", help="Use an already-running app-server endpoint"
     )
@@ -1055,7 +1077,11 @@ def cmd_bootstrap(args: argparse.Namespace) -> int:
                 goal = Path(args.goal_file).expanduser().read_text(encoding="utf-8")
             except OSError as exc:
                 raise BootstrapError(f"could not read goal file {args.goal_file}: {exc}") from exc
+        thread = args.dispatcher_thread or (os.environ.get("CODEX_THREAD_ID") if not os.environ.get(ROLE_ENV) else None)
+        if args.dispatcher_endpoint and not thread:
+            raise ValueError("--dispatcher-endpoint requires a launching thread")
         result = bootstrap_team(
+            dispatcher=dispatcher_target(thread, args.dispatcher_endpoint) if thread else None,
             project_root=project_root,
             config_path=Path(args.config),
             runtime_dir=args.runtime_dir or runtime_dir_env() or str(DEFAULT_RUNTIME_DIR),
@@ -1413,7 +1439,7 @@ def authorize_cli_command(args: argparse.Namespace, config, policy_context: Poli
         authorize(config, policy_context, "team.resume")
         return
 
-    if args.command == "operator" and args.operator_command == "bind":
+    if args.command == "operator" and args.operator_command in ("bind", "bind-dispatcher", "retry-dispatch"):
         authorize(config, policy_context, "operator.metadata")
         return
 
@@ -1460,6 +1486,8 @@ def cmd_status(args: argparse.Namespace, store: Store, conn) -> int:
     print(f"runtime_dir: {store.runtime_dir}")
     if args.verbose:
         print(f"operator: {operator_one_line(store.config.operator)}")
+        for problem in dispatch_problems(conn):
+            print(problem)
     print("roles:")
     for role in store.list_roles(conn):
         role_counts = counts.get(role["name"], {})
@@ -1517,9 +1545,43 @@ def cmd_status(args: argparse.Namespace, store: Store, conn) -> int:
     return 0
 
 
-def cmd_operator(args: argparse.Namespace, config) -> int:
+def cmd_operator(args: argparse.Namespace, config, conn) -> int:
     if args.operator_command == "show":
         print(f"operator: {operator_one_line(config.operator)}")
+        target = conn.execute("SELECT thread, endpoint FROM dispatcher").fetchone()
+        print(
+            f"dispatcher: thread={target['thread']} endpoint={target['endpoint']}" if target else "dispatcher: unbound"
+        )
+        for row in conn.execute(
+            """SELECT id FROM dispatch_notices ORDER BY (state IN ('uncertain','pending','unbound')) DESC, rowid DESC LIMIT 20"""
+        ):
+            print(dispatch_status(conn, row["id"]))
+        return 0
+    if args.operator_command == "bind-dispatcher":
+        thread, endpoint = dispatcher_target(args.thread, args.endpoint)
+        with AppServerClient(endpoint) as client:
+            client.initialize()
+            client.read_thread(thread)
+        bind_dispatcher(conn, (thread, endpoint), replace=True)
+        print(f"dispatcher: thread={thread} endpoint={endpoint}")
+        return 0
+    if args.operator_command == "retry-dispatch":
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            target = conn.execute("SELECT thread, endpoint FROM dispatcher").fetchone()
+            if not target:
+                raise ValueError("bind the dispatcher first")
+            conn.execute(
+                """UPDATE dispatch_notices SET state='pending', thread=?, endpoint=? WHERE id=? AND state='unbound'""",
+                (*target, args.notice),
+            )
+            if args.confirmed_absent:
+                conn.execute(
+                    """UPDATE dispatch_notices SET state='pending', error=NULL
+                       WHERE id=? AND state='uncertain' AND thread=? AND endpoint=?""",
+                    (args.notice, *target),
+                )
+        print(deliver_notice(conn, args.notice))
         return 0
     if args.operator_command == "bind":
         if config.config_path is None:
@@ -1749,6 +1811,8 @@ def cmd_milestone(args: argparse.Namespace, store: Store, conn) -> int:
             f"{milestone['summary']}"
         )
         print(f"path: {store.milestones_path}")
+        if notice_id := milestone.get("dispatch_notice"):
+            print(deliver_notice(conn, notice_id))
         return 0
 
     if args.milestone_command == "list":
@@ -2361,6 +2425,9 @@ def cmd_watchdog_run(args: argparse.Namespace, store: Store, service: TeamServic
                     store, conn, scope_role=effective_role, notify_role=effective_notify_role
                 )
                 service.retry_wakes(conn, effective_role, (f"watchdog:{name}", target))
+                if not effective_role:
+                    for result in retry_dispatches(conn):
+                        print(result)
             if findings:
                 for finding in findings:
                     print(format_watchdog_finding(finding))
@@ -2385,7 +2452,9 @@ def cmd_watchdog_run(args: argparse.Namespace, store: Store, service: TeamServic
             if max_iterations is not None and iteration >= max_iterations:
                 store.stop_watchdog_runner(conn, name=name, actor=name)
                 return 0
-            if not sleep_watchdog_interval(store, conn, name=name, interval_seconds=effective_interval):
+            if not sleep_watchdog_interval(
+                store, conn, name=name, interval_seconds=effective_interval, service=service
+            ):
                 print(f"watchdog runner {name} stopped by durable state")
                 return 0
     except KeyboardInterrupt:
@@ -2701,8 +2770,10 @@ def sleep_watchdog_interval(
     name: str,
     interval_seconds: int,
     wake_on_pause: bool = True,
+    service: TeamService | None = None,
 ) -> bool:
     deadline = time.monotonic() + interval_seconds
+    next_delivery_check = time.monotonic() + 5
     started_interval = interval_seconds
     while True:
         remaining = deadline - time.monotonic()
@@ -2719,6 +2790,15 @@ def sleep_watchdog_interval(
             return False
         if int(row["interval_seconds"]) != started_interval:
             return True
+        if service and time.monotonic() >= next_delivery_check:
+            if (
+                row["state"] == "running"
+                and not row["scope_role"]
+                and row["delivery_method"] not in ("", "none", "report-only")
+            ):
+                service.retry_wakes(conn, None, permission_failures_only=True)
+                retry_dispatches(conn, between_ticks=True)
+            next_delivery_check = time.monotonic() + 5
 
 
 def paused_watchdog_sleep_seconds(row, default_interval_seconds: int) -> int:

@@ -483,6 +483,25 @@ tmux-team operator bind --pane %0 --codex-thread-id <thread-id>
 
 The `[operator]` table is metadata for the human/control pane. It is not a managed role and does not receive inbox work.
 
+### Dispatcher handoffs
+
+Bootstrap captures the invoking Codex process's `CODEX_THREAD_ID` and its account's local app-server socket under `CODEX_HOME`. For another local app-server pass `--dispatcher-thread` and `--dispatcher-endpoint`. A shell launch can run unbound. The binding lives in the runtime SQLite database and survives sleep/resume. For existing teams, bind the launching conversation explicitly. Use its own Codex account or pass its local endpoint.
+
+```bash
+tmux-team operator bind-dispatcher <launching-thread-uuid>
+tmux-team milestone add --team --kind blocker --summary "Which destination can receive the build?" --ref docs/release.md
+tmux-team milestone add --team --kind completion --summary "Candidate verified and ready for review" --ref docs/results.md
+tmux-team operator show
+```
+
+An operator or orchestrator milestone of kind `blocker` or `decision` sends one handoff, including when the subject is a single role. `completion` and `complete` send only for team scope. Use `result` for intermediate progress. Include the exact question or outcome in the summary and use a reference for detailed evidence. The receiver gets a bounded excerpt of the milestone body. Keep approvals in the owner's conversation.
+
+The milestone and its handoff intent commit together in SQLite. A native Codex queue receipt appears as `queued`. An offline or inaccessible endpoint leaves the notice `pending` for a team-wide delivery watchdog. If a receipt is lost, the watcher checks the destination queue and recent turns before reporting it as `uncertain`. An operator can run `operator retry-dispatch <notice-uuid>` immediately. Use `--confirmed-absent` only after checking the original thread for that notice ID. The dashboard and verbose status flag outstanding handoffs.
+
+While a team-wide delivery runner is active, it checks every five seconds for due retries after socket permission failures. This lets a sandboxed sender enqueue work with its existing permissions and lets the runner deliver it. The regular supervision interval still controls obligation checks. A decision notice includes the local inbox command for relaying the owner's answer to the orchestrator and its correlation key.
+
+Binding a thread sends future handoffs. Use `retry-dispatch` on an individual `unbound` notice to forward it after binding. Rebinding supersedes still-pending notices for the previous destination. Milestones recorded before the upgrade are historical and require a fresh handoff if still actionable.
+
 ## Extensions
 
 Project-local extensions live under `.tmux-team/extensions/<name>/extension.toml`.

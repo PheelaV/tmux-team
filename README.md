@@ -192,11 +192,13 @@ tmux-team bootstrap --project-root . --goal "Run the smallest failing test, rout
 
 If bootstrap is launched from inside tmux, it uses the current tmux session unless `--session` is provided. Otherwise it creates `tt-<project>` from the project directory name.
 
-Bootstrap names the launcher window `tt-control` and starts an isolated `tt-app-server` on a private Unix socket.
+Bootstrap opens or adopts the team control window `tt-control` and starts an isolated `tt-app-server` on a private Unix socket.
 It opens remote Codex TUIs in `tt-agents`, verifies each role's startup thread, and writes the thread IDs and pane
 targets to `.tmux-team/team.toml`. It queues the initial goal in SQLite and submits a compact wake to Codex.
 
 When the team includes an orchestrator and another role, bootstrap starts `team-supervision` in `tt-watchdogs`. Every five minutes it retries due wakes and reports actionable findings to the orchestrator. Healthy checks run locally. Use `--no-watchdog` if you manage supervision separately. Use `watchdog status team-supervision` to see the last check.
+
+When a Codex conversation launches the team, it receives blocker, decision and team completion handoffs. The orchestrator records the question or outcome as a milestone. `tmux-team operator show` identifies the destination and shows delivery receipts. [Dispatcher handoffs](docs/cli-reference.md#dispatcher-handoffs)
 
 An obligation records a promise that extends beyond a turn. For example, when several workers return evidence at different times, the orchestrator owns the acceptance decision and records when it will check again. Workers keep ordinary implementation steps as inbox tasks and todos.
 

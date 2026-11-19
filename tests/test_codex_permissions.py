@@ -263,6 +263,7 @@ class CodexPermissionsTests(unittest.TestCase):
         client.queue_message.assert_not_called()
         monitor.waiting["owned"] = (time.monotonic() - 200, "new")
         client.queue_message.return_value.submission_id = "queued-recovery"
+        client.find_queued_submission.return_value = None
         with patch("tmux_team.codex_monitor.TeamService.deliver_wake"):
             monitor.check_waits(client)
         client.queue_message.assert_called_once()

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import ClassVar
 
 from .config import TeamConfig, load_config, role_scratchpad_path
+from .dispatcher import dispatch_problems
 from .display import (
     format_age,
     format_seconds_duration,
@@ -123,6 +124,8 @@ def collect_dashboard_snapshot(
     memory_rows: list[dict[str, object]] = []
     pane_rows: list[dict[str, object]] = []
     alerts: list[DashboardAlert] = []
+    if role_filter is None:
+        alerts.extend(DashboardAlert(problem) for problem in dispatch_problems(conn))
 
     for role in roles:
         role_name = str(role["name"])

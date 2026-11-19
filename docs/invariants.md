@@ -4,7 +4,7 @@ These are product constraints, not implementation suggestions.
 
 ## Control Plane
 
-The Codex session that starts `tmux-team bootstrap` is the operator control session.
+The dispatching conversation owns the return address. The control pane supervises the team and can run in a separate conversation. Bootstrap records the launching thread before dispatching work.
 
 - Bootstrap names its runtime-matched operator-agent window `tt-control`: Codex for Codex teams, Toad for ACP teams.
 - It is not a managed role agent.
@@ -281,6 +281,8 @@ Message completion is durable state. Conversational completion replies are expli
 ## Obligations
 
 Before parking with a commitment that survives the turn, identify its owner, next update or review time, and closure evidence. The orchestrator owns cross-role acceptance until the outstanding evidence or decision is reconciled. Reuse the obligation when the checkpoint changes.
+
+When progress requires an external decision, record a blocker or decision milestone with the question, evidence and owner. At team completion record a team-wide completion milestone. Check the dispatcher delivery receipt before calling a pause or closeout healthy. A queue receipt proves the handoff reached the destination queue. Approval requires a decision by the named owner.
 
 Long-running monitoring work must not be hidden as an indefinitely acknowledged inbox task.
 

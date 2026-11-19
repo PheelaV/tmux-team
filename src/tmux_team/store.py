@@ -19,6 +19,7 @@ from typing import Any
 from .acp_tui import ACPControlError, ACPSessionMismatch, send_control_request
 from .app_server import AppServerError, submit_app_server_wake
 from .config import RoleConfig, TeamConfig
+from .dispatcher import record_dispatch_notice
 from .message_bodies import archived_body, store_body
 
 ROLE_STATES = ("active", "paused", "draining", "retired", "failed")
@@ -43,7 +44,7 @@ OBLIGATION_STATES = OBLIGATION_VISIBLE_STATES + ("done", "failed", "cancelled")
 TODO_STATES = ("open", "done", "superseded")
 WATCHDOG_RUNNER_STATES = ("running", "paused", "stopped", "failed")
 PRIORITY_ORDER = {"urgent": 0, "high": 1, "normal": 2, "low": 3}
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 AfterCommit = list[Callable[[], None]]
 
 
@@ -236,6 +237,23 @@ class Store:
               payload_json TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS dispatcher (
+              singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+              thread TEXT NOT NULL,
+              endpoint TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS dispatch_notices (
+              id TEXT PRIMARY KEY,
+              created_at TEXT NOT NULL,
+              thread TEXT,
+              endpoint TEXT,
+              text TEXT NOT NULL,
+              state TEXT NOT NULL,
+              receipt TEXT,
+              error TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_dispatch_state ON dispatch_notices(state, created_at);
+
             CREATE TABLE IF NOT EXISTS obligations (
               id TEXT PRIMARY KEY,
               role TEXT NOT NULL,
@@ -308,6 +326,7 @@ class Store:
         self._ensure_column(conn, "notifications", "attempt", "INTEGER")
         self._ensure_column(conn, "notifications", "started_at", "TEXT")
         self._ensure_column(conn, "notifications", "failure_code", "TEXT")
+        self._ensure_column(conn, "dispatch_notices", "retry_at", "INTEGER")
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_notification_attempt ON notifications(message_id, attempt)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_events_ref ON events(ref_id, id)")
         self._ensure_column(conn, "messages", "body_hash", "TEXT REFERENCES message_bodies(digest)")
@@ -2462,25 +2481,34 @@ class Store:
             "tags": list(tags),
             "metadata": metadata or {},
         }
+        with message_transaction(conn) as exports:
+            notice_id = record_dispatch_notice(conn, self.config, milestone)
+            if notice_id:
+                milestone["dispatch_notice"] = notice_id
+            self.record_event(
+                conn,
+                "milestone.recorded",
+                actor,
+                ref_id,
+                {
+                    key: milestone[key]
+                    for key in (
+                        "summary",
+                        "role",
+                        "recorded_by",
+                        "scope",
+                        "subject_roles",
+                        "kind",
+                        "tags",
+                        "dispatch_notice",
+                    )
+                    if key in milestone
+                },
+                after_commit=exports,
+            )
         self.milestones_path.parent.mkdir(parents=True, exist_ok=True)
         with self.milestones_path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(milestone, sort_keys=True) + "\n")
-        self.record_event(
-            conn,
-            "milestone.recorded",
-            actor,
-            ref_id,
-            {
-                "summary": summary,
-                "role": role,
-                "recorded_by": actor,
-                "scope": normalized_scope,
-                "subject_roles": list(normalized_subjects),
-                "kind": kind,
-                "tags": list(tags),
-            },
-        )
-        conn.commit()
         return milestone
 
     def list_milestones(

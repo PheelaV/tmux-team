@@ -147,7 +147,7 @@ class PermissionMonitor:
             if (thread, turn) not in self.recoveries:
                 client_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"tmux-team/replan/{thread}/{turn}"))
                 # Reconcile a lost enqueue response before submitting another copy.
-                queued = self.queued_recovery(client, thread, client_id)
+                queued = client.find_queued_submission(thread, client_id)
                 if queued is None:
                     queued = client.queue_message(
                         thread,
@@ -162,18 +162,6 @@ class PermissionMonitor:
             client.request("turn/interrupt", {"threadId": thread, "turnId": turn})
             self.record(self.threads[thread], "replan_requested", data)
             self.waiting.pop(thread, None)
-
-    @staticmethod
-    def queued_recovery(client, thread, client_id):
-        cursor = None
-        while True:
-            page = client.request("thread/queue/list", {"threadId": thread, "cursor": cursor, "limit": 100})
-            for item in page["data"]:
-                if item.get("clientUserMessageId") == client_id:
-                    return item["id"]
-            cursor = page.get("nextCursor")
-            if not cursor:
-                return None
 
     def dispatch_recoveries(self, client, attached):
         # Codex deliberately skips queue dispatch after an interrupted turn.

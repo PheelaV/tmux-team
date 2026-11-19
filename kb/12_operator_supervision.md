@@ -4,6 +4,8 @@ This note records the supervision model for pane-resident teams. It is not user 
 
 ## Status First
 
+A team parked with all local packages reported and dated follow-ups. Two completion wakes had been denied socket access. A watchdog recovered both. A separate blocker had been written to the timeline for the human, but the launching conversation had no return route, and the status review checked only internal state. The regression case is an empty role inbox and a due human decision. Verify a receipt at the dispatching conversation independently of worker delivery and of the eventual human verdict.
+
 Use durable state before scraping panes.
 
 `tmux-team status --verbose` is the first inspection surface when counts are unclear. It shows bounded active message summaries per role from SQLite state:

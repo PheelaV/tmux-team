@@ -78,6 +78,10 @@ def find_config(start: Path | None = None) -> Path | None:
     return None
 
 
+def config_project_root(path: Path) -> Path:
+    return path.parent.parent if path.parent.name == ".tmux-team" else path.parent
+
+
 def load_config(
     config_path: Path | str | None = None,
     runtime_dir_override: Path | str | None = None,
@@ -110,7 +114,7 @@ def load_config(
     except tomllib.TOMLDecodeError as exc:
         raise ConfigError(f"Invalid TOML in {path}: {exc}") from exc
 
-    project_root = path.parent.parent if path.parent.name == ".tmux-team" else path.parent
+    project_root = config_project_root(path)
     team_data = data.get("team", {})
     team_name = str(team_data.get("name") or "default")
     try:

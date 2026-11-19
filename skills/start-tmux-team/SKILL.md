@@ -5,7 +5,7 @@ description: Bootstrap and operate a pane-resident Codex or experimental externa
 
 # Start Tmux Team
 
-Use `tmux-team` as the control plane for visible agent roles in tmux. The session that invokes this skill is the operator control session. Do not manually paste role work into panes with `tmux send-keys`.
+Use `tmux-team` as the control plane for visible agent roles in tmux. The dispatching Codex thread can be outside the team. Check its return address with `tmux-team operator show`. Do not manually paste role work into panes with `tmux send-keys`.
 
 ## Reference Routing
 
@@ -181,6 +181,10 @@ Only `inbox next` is the role's drain check. Do not declare an inbox clear from
 a concrete-state list. For read-only supervision, `inbox list --state pending`
 matches `status pending=N` and includes queued, notified, retrying, and expired
 claimed work.
+
+Submit control corrections using the ordinary `send` command with current permissions. If it returns a message ID and a socket error, the inbox entry is durable. Trace that ID and let the team delivery watchdog retry its wake. Asking for elevated socket access before enqueue can leave the entire correction waiting on a prompt.
+
+Before parking on a human decision, the orchestrator records `milestone add --team --kind blocker --summary "…"` with the decision and evidence. For final handoff use `--team --kind completion`. Check the printed dispatcher receipt. Keep the gated obligation open for the owner's answer. If delivery is unbound or uncertain, involve tt-control and inspect `operator show`.
 
 After dispatching delegated work, end the current turn and rely on the configured
 wake transport. Do not shell-poll `inbox next`, sleep in a polling loop, or keep a

@@ -10,12 +10,14 @@ from contextlib import closing, redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
+from uuid import uuid4
 
 from test_acp_tui import FakeControlSocket
 from test_app_server_delivery import FakeAppServer
 from tmux_team.app_server import submit_app_server_wake
-from tmux_team.cli import main
+from tmux_team.cli import main, sleep_watchdog_interval
 from tmux_team.config import ConfigError, load_config
+from tmux_team.dispatcher import bind_dispatcher, deliver_notice, dispatcher_target, retry_dispatches
 from tmux_team.extensions.runner import HookResult
 from tmux_team.mcp_server import call_tool
 from tmux_team.policy import PolicyContext
@@ -68,6 +70,177 @@ can_send_to=["reviewer"]
             priority="normal",
             **kwargs,
         )
+
+    def test_dispatcher_handoff_from_milestone_to_native_queue(self):
+        thread = str(uuid4())
+        with FakeAppServer() as server, patch("socket.create_connection", side_effect=server.create_connection):
+            server.thread_metadata[thread] = {"status": {"type": "idle"}}
+            self.cli("worker", "operator", "bind-dispatcher", thread, "--endpoint", server.endpoint, ok=False)
+            self.cli("operator", "operator", "bind-dispatcher", thread, "--endpoint", server.endpoint)
+            for scope, kind in [("--team", "result"), ("--role", "completion")]:
+                subject = [scope] if scope == "--team" else [scope, "worker"]
+                self.cli("orchestrator", "milestone", "add", *subject, "--kind", kind, "--summary", "Worker finished")
+            self.assertNotIn("thread/queue/add", server.methods)
+            result = self.cli(
+                "orchestrator",
+                "milestone",
+                "add",
+                "--subject-role",
+                "worker",
+                "--kind",
+                "blocker",
+                "--summary",
+                "Which destination?",
+                "--ref",
+                "decision.md",
+            )
+            self.assertIn("dispatcher: queued", result)
+            wake = server.queue_params
+            self.assertEqual(wake["threadId"], thread)
+            self.assertIn("decision.md", wake["input"][0]["text"])
+            notice_id = wake["clientUserMessageId"]
+            self.assertIn(f"--to orchestrator --correlation-key {notice_id}", wake["input"][0]["text"])
+            self.assertIn(notice_id, self.cli("operator", "operator", "show"))
+            self.assertIn(notice_id, self.store.milestones_path.read_text())
+            self.cli("operator", "operator", "retry-dispatch", notice_id)
+            self.assertEqual(server.methods.count("thread/queue/add"), 1)
+            self.cli("orchestrator", "milestone", "add", "--team", "--kind", "completion", "--summary", "Team finished")
+            self.assertEqual(server.methods.count("thread/queue/add"), 2)
+            self.store.bind_role_app_server(self.conn, "orchestrator", server.endpoint, "supervisor-thread")
+            self.cli(
+                "operator",
+                "send",
+                "--from",
+                "operator",
+                "--to",
+                "orchestrator",
+                "--correlation-key",
+                notice_id,
+                "--summary",
+                "Destination selected",
+                "--body",
+                "Use staging",
+                "--notify-method",
+                "app-server-turn",
+            )
+            self.assertEqual(server.queue_params["threadId"], "supervisor-thread")
+            answer = self.store.claim_next(self.conn, "orchestrator", 60)
+            self.assertEqual(answer["correlation_key"], notice_id)
+
+    def test_watchdog_retries_denied_handoff_and_leaves_unbound_history(self):
+        thread = str(uuid4())
+        add = ("milestone", "add", "--team", "--kind", "decision", "--summary", "Select a candidate")
+        self.assertIn("dispatcher: unbound", self.cli("orchestrator", *add))
+        historical = self.conn.execute("SELECT id FROM dispatch_notices").fetchone()[0]
+        with FakeAppServer() as server:
+            server.thread_metadata[thread] = {}
+            bind_dispatcher(self.conn, (thread, server.endpoint))
+            with patch("socket.create_connection", side_effect=PermissionError("socket denied")):
+                self.assertIn("dispatcher: pending", self.cli("orchestrator", *add))
+            self.assertIn("1 pending", self.cli("operator", "status", "--verbose"))
+            with patch("socket.create_connection", side_effect=server.create_connection):
+                tick = ("watchdog", "run", "--once", "--name", "test", "--delivery", "app-server-turn")
+                self.cli("operator", *tick, "--role", "worker")
+                self.cli("operator", *tick)
+                self.cli("operator", *tick)
+                self.assertEqual(server.methods.count("thread/queue/add"), 1)
+                self.assertIn("1 unbound", self.cli("operator", "dashboard", "--once", "--no-pane-preview"))
+                self.cli("operator", "operator", "retry-dispatch", historical)
+                self.assertEqual(server.methods.count("thread/queue/add"), 2)
+
+    def test_lost_dispatch_receipt_is_reconciled_without_replaying_the_question(self):
+        thread = str(uuid4())
+        bind_dispatcher(self.conn, (thread, "ws://localhost:1"))
+        with patch("tmux_team.dispatcher.AppServerClient") as app:
+            client = app.return_value.__enter__.return_value
+            client.queue_message.side_effect = ConnectionResetError("lost response")
+            self.assertIn(
+                "dispatcher: uncertain",
+                self.cli(
+                    "orchestrator", "milestone", "add", "--team", "--kind", "blocker", "--summary", "Review required"
+                ),
+            )
+            notice_id = self.conn.execute("SELECT id FROM dispatch_notices").fetchone()[0]
+            client.find_queued_submission.return_value = None
+            client.request.return_value = {"data": []}
+            self.assertIn("uncertain", deliver_notice(self.conn, notice_id))
+            client.request.return_value = {
+                "data": [{"id": "turn-id", "items": [{"type": "userMessage", "clientId": notice_id}]}]
+            }
+            self.assertIn("queued", deliver_notice(self.conn, notice_id))
+            self.assertEqual(client.queue_message.call_count, 1)
+            self.assertIn("turn-id", self.cli("operator", "operator", "show"))
+
+    def test_native_bootstrap_uses_invoking_account_and_leaves_dry_run_unbound(self):
+        thread = str(uuid4())
+        with patch.dict(os.environ, {"CODEX_THREAD_ID": thread, "CODEX_HOME": str(self.root), "TMUX_TEAM_ROLE": ""}):
+            out = self.cli(
+                "operator", "bootstrap", "--project-root", str(self.root), "--dry-run", "--roles", "orchestrator"
+            )
+            self.assertIn(f"dispatcher: {thread} (dry run)", out)
+            self.assertEqual(
+                dispatcher_target(thread)[1], f"unix://{self.root}/app-server-control/app-server-control.sock"
+            )
+            with patch.dict(os.environ, {"TMUX_TEAM_ROLE": "worker"}):
+                self.assertIn(
+                    "dispatcher: unbound (dry run)",
+                    self.cli("operator", "bootstrap", "--project-root", str(self.root), "--dry-run"),
+                )
+        self.assertFalse(self.conn.execute("SELECT * FROM dispatcher").fetchall())
+
+    def test_team_runner_repairs_permission_denials_between_supervision_ticks(self):
+        thread = str(uuid4())
+        with FakeAppServer() as server:
+            server.thread_metadata[thread] = {}
+            bind_dispatcher(self.conn, (thread, server.endpoint))
+            self.store.bind_role_app_server(self.conn, "worker", server.endpoint, "worker-thread")
+            with patch("socket.create_connection", side_effect=PermissionError("socket denied")):
+                task = self.task().message.id
+                self.cli(
+                    "orchestrator", "milestone", "add", "--team", "--kind", "decision", "--summary", "Select target"
+                )
+            self.conn.execute("UPDATE wake_requests SET due='2000'")
+            self.conn.execute("UPDATE dispatch_notices SET retry_at=0")
+            self.conn.commit()
+            for name, scope, method in [
+                ("local", "worker", "app-server-turn"),
+                ("report", None, "report-only"),
+                ("team", None, "app-server-turn"),
+            ]:
+                self.store.upsert_watchdog_runner(
+                    self.conn, name=name, state="running", interval_seconds=60, scope_role=scope, delivery_method=method
+                )
+                with (
+                    patch("socket.create_connection", side_effect=server.create_connection),
+                    patch("tmux_team.cli.time.sleep"),
+                    patch("tmux_team.cli.time.monotonic", side_effect=[0, 0, 0, 6, 6, 60]),
+                ):
+                    self.assertTrue(
+                        sleep_watchdog_interval(
+                            self.store, self.conn, name=name, interval_seconds=60, service=self.operator
+                        )
+                    )
+                self.assertEqual(server.methods.count("thread/queue/add"), 2 if name == "team" else 0)
+            trace = json.loads(self.cli("worker", "trace", task, "--json"))
+            self.assertEqual([a["failure_code"] for a in trace["wake_attempts"]], ["transport_permission_denied", None])
+            self.assertEqual(retry_dispatches(self.conn, between_ticks=True), [])
+
+    def test_racing_dispatchers_submit_once(self):
+        thread = str(uuid4())
+        with FakeAppServer() as server:
+            server.thread_metadata[thread] = {}
+            bind_dispatcher(self.conn, (thread, server.endpoint))
+            milestone = self.store.record_milestone(
+                self.conn, actor="operator", role=None, summary="Select target", body="", kind="decision"
+            )
+
+            def race(_):
+                with closing(self.store.connect()) as conn:
+                    return deliver_notice(conn, milestone["dispatch_notice"])
+
+            with patch("socket.create_connection", side_effect=server.create_connection), ThreadPoolExecutor(2) as pool:
+                list(pool.map(race, range(2)))
+            self.assertEqual(server.methods.count("thread/queue/add"), 1)
 
     def test_completion_atomic_rollback_and_racing_retries(self):
         task = self.task(wake=False).message

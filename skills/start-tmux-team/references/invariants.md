@@ -4,12 +4,14 @@ Follow these constraints when changing or debugging tmux-team behavior. Ordinary
 
 ## Control Plane
 
-The Codex session that invokes the skill is the operator control session.
+The launching Codex thread receives external decisions and final handoffs. The team control conversation may be separate. Verify the return route and receipt with `tmux-team operator show`.
 
 - Name the runtime-matched operator-agent window `tt-control`: Codex for Codex teams, Toad for ACP teams.
 - Do not treat `tt-control` as a managed role.
 - Do not route `tmux-team send` work to `tt-control` unless the operator explicitly adds it as a role.
 - Record operator recovery metadata in `[operator]` when available. `operator.pane` and `operator.codex_thread_id` help recovery, but they do not make the control pane a managed role.
+- Route worker evidence through its supervisor. The orchestrator or operator records a blocker or decision milestone when outside input is needed and a team completion milestone for the final outcome. A queue receipt and a human decision are distinct events.
+- Submit inbox corrections with current permissions. When the wake is denied after enqueue, retain the message ID and let the team-wide delivery watchdog retry the socket transport.
 - Resolve the supported local ACP adapters: Cursor `agent acp`, Codex `codex-acp`, and Claude Code `claude-agent-acp`.
   Keep provider credentials and global permissions external.
 

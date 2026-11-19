@@ -23,6 +23,10 @@ class AppServerError(RuntimeError):
     pass
 
 
+class AppServerInvalidRequest(AppServerError):
+    """JSON-RPC rejected the request before executing the method."""
+
+
 @dataclass(frozen=True)
 class AppServerWake:
     thread_id: str
@@ -162,7 +166,10 @@ class AppServerClient:
                     self._events.append(message)
                 continue
             if "error" in message:
-                raise AppServerError(f"{method} failed: {message['error']}")
+                error = message["error"]
+                if isinstance(error, dict) and error.get("code") in (-32600, -32601, -32602):
+                    raise AppServerInvalidRequest(f"{method} failed: {error}")
+                raise AppServerError(f"{method} failed: {error}")
             result = message.get("result")
             if not isinstance(result, dict):
                 raise AppServerError(f"{method} returned a non-object result")
@@ -199,6 +206,17 @@ class AppServerClient:
         if not isinstance(thread, dict) or thread.get("id") != thread_id:
             raise AppServerError("thread/read did not confirm the requested thread")
         return thread
+
+    def find_queued_submission(self, thread_id: str, client_id: str) -> str | None:
+        cursor = None
+        while True:
+            page = self.request("thread/queue/list", {"threadId": thread_id, "cursor": cursor, "limit": 100})
+            for item in page["data"]:
+                if item.get("clientUserMessageId") == client_id:
+                    return item["id"]
+            cursor = page.get("nextCursor")
+            if not cursor:
+                return None
 
     def queue_message(self, thread_id: str, text: str, client_user_message_id: str) -> AppServerWake:
         result = self.request(

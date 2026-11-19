@@ -29,15 +29,19 @@ from .config import (
     ENV_FILE_PATH,
     ROLE_ENV,
     OperatorConfig,
+    TeamConfig,
+    config_project_root,
     load_config,
     resolve_runtime_dir,
     role_scratchpad_path,
+    runtime_dir_env,
 )
+from .dispatcher import bind_dispatcher
 from .display import watchdog_runner_display_state
 from .service import TeamService
 from .store import Store
 
-ROLE_CONTRACT_VERSION = "2026-11-19.1"
+ROLE_CONTRACT_VERSION = "2026-11-19.2"
 TEAM_WATCHDOG = "team-supervision"
 DEFAULT_ROLES = ("orchestrator", "implementer", "collector", "trainer")
 DEFAULT_AGENT_LAYOUT = "grouped"
@@ -167,6 +171,7 @@ def bootstrap_team(
     acp_initial_config: tuple[str, ...] = (),
     codex_permissions: str | None = None,
     orchestrator_yolo: bool = False,
+    dispatcher: tuple[str, str] | None = None,
 ) -> BootstrapResult:
     project_root = project_root.expanduser().resolve()
     config_path = config_path.expanduser()
@@ -278,6 +283,7 @@ def bootstrap_team(
         ]
 
     if dry_run:
+        print(f"dispatcher: {dispatcher[0] if dispatcher else 'unbound'} (dry run)")
         role_bindings = dry_run_role_bindings(
             roles,
             session,
@@ -342,6 +348,14 @@ def bootstrap_team(
             role_panes={role: binding.pane for role, binding in role_bindings.items()},
         )
 
+    # Worktree cleanliness has been checked. Save the return address before
+    # replacing a config, without syncing incomplete role bindings to SQLite.
+    db_dir = resolve_runtime_dir(config_project_root(config_path.resolve()), runtime_dir_env() or runtime_dir)
+    with closing(Store(TeamConfig(name="tmux-team", roles={}, runtime_dir=db_dir)).connect()) as conn:
+        if dispatcher:
+            bind_dispatcher(conn, dispatcher)
+        route = conn.execute("SELECT thread FROM dispatcher").fetchone()
+    print(f"dispatcher: {route['thread'] if route else 'unbound (operator bind-dispatcher to enable handoffs)'}")
     provisional_bindings = {
         role: RoleBinding(
             thread_id="",
@@ -1585,8 +1599,12 @@ def control_startup_prompt(config_path: Path) -> str:
         f"The active config is `{config_path}` and is also available through TMUX_TEAM_CONFIG.\n"
         "You are not a managed role. Use `tmux-team status`, `tmux-team send`, and `tmux-team sleep` "
         "to supervise the team when the human asks. On review, check obligation owners and review times, watchdog "
-        "status and last tick, and trace missed wakes. Send corrections through the orchestrator and verify the "
-        "result in durable state. Do not claim role inbox work unless explicitly instructed.\n"
+        "status and last tick, and trace missed wakes. Send corrections through the ordinary orchestrator inbox "
+        "command with current permissions. A denied wake after enqueue is retryable by the delivery watchdog. "
+        "Use the returned message ID to trace it. Verify the "
+        "result in durable state. For an external decision or team completion, check the launcher's handoff receipt "
+        "with `tmux-team operator show` before declaring a pause healthy. Do not claim role inbox work unless "
+        "explicitly instructed.\n"
     )
 
 
@@ -1789,7 +1807,11 @@ def supervision_guidance(role: str) -> str:
         follow_up += (
             "After delegating across roles, own the outstanding integration or acceptance checkpoint. "
             "Verify a delivery watchdog covers it and has ticked. If coverage is missing, coordinate with "
-            "tt-control to restore it and retry existing wakes. Respect an operator's decision to pause supervision.\n"
+            "tt-control to restore it and retry existing wakes. Respect an operator's decision to pause supervision. "
+            "When work needs an external decision, record one `milestone add --team --kind blocker` with the exact "
+            "question and evidence before parking. At final handoff use --team --kind completion. Verify the "
+            "dispatcher receipt via `tmux-team operator show` and escalate a missing route to tt-control. "
+            "A queued handoff grants no approval.\n"
         )
     return follow_up
 
