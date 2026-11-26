@@ -485,6 +485,12 @@ The `[operator]` table is metadata for the human/control pane. It is not a manag
 
 ### Dispatcher handoffs
 
+For a team on the same machine, use the native route. Run the following **from the Codex conversation you use to direct the team**, with the team's config path. The local account's app-server validates that thread. Future blockers, decisions and team completions appear there. Each decision carries the return command for relaying the operator's answer to the orchestrator.
+
+```bash
+tmux-team --config /path/to/team.toml --actor operator operator bind-dispatcher "$CODEX_THREAD_ID"
+```
+
 Bootstrap captures the invoking Codex process's `CODEX_THREAD_ID` and its account's local app-server socket under `CODEX_HOME`. For another local app-server pass `--dispatcher-thread` and `--dispatcher-endpoint`. A shell launch can run unbound. The binding lives in the runtime SQLite database and survives sleep/resume. For existing teams, bind the launching conversation explicitly. Use its own Codex account or pass its local endpoint.
 
 ```bash

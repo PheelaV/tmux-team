@@ -77,9 +77,12 @@ from .display import (
 )
 from .extensions.manifest import ExtensionError, inspect_extensions
 from .extensions.runner import HookDenied, HookError
+from .launcher_relay import add_commands as add_relay_commands
+from .launcher_relay import read_key, run_launcher, serve_team
 from .lifecycle import LifecycleError, resume_team, sleep_team
 from .message_bodies import backfill_bodies, verify_bodies
 from .policy import PolicyContext, authorize, normalize_policy_mode
+from .relay import relay_target
 from .reviews import review_action
 from .runtime_switch import (
     RuntimeSwitchError,
@@ -140,6 +143,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         return cmd_init(args)
     if args.command == "bootstrap":
         return cmd_bootstrap(args)
+    if args.command == "relay":
+        try:
+            return run_launcher(args)
+        except (OSError, ValueError, EOFError, AppServerError) as exc:
+            print(f"tmux-team relay: {exc}", file=sys.stderr)
+            return 2
 
     try:
         config = load_config(args.config, args.runtime_dir)
@@ -343,6 +352,13 @@ def build_parser() -> argparse.ArgumentParser:
     operator_bind.add_argument("--codex-thread-id", help="Operator Codex thread id, when known")
     operator_bind.add_argument("--tmux-bin", default="tmux")
     operator_sub.add_parser("show", help="Show operator recovery metadata")
+    add_relay_commands(subparsers)
+    relay_serve = operator_sub.add_parser("serve-relay", help="Serve a paired launcher through a private Unix socket")
+    relay_serve.add_argument("--socket", required=True)
+    relay_serve.add_argument("--key-file", required=True)
+    relay_serve.add_argument(
+        "--replace-dispatcher", action="store_true", help="Explicitly replace a previous return route"
+    )
     dispatch_bind = operator_sub.add_parser("bind-dispatcher", help="Bind future handoffs to a verified Codex thread")
     dispatch_bind.add_argument("thread", help="Launching Codex thread UUID")
     dispatch_bind.add_argument("--endpoint", help="Launching Codex app-server endpoint, defaults to its local daemon")
@@ -517,6 +533,7 @@ def build_parser() -> argparse.ArgumentParser:
     bootstrap.add_argument("--force-config", action="store_true", help="Replace an existing .tmux-team/team.toml")
     bootstrap.add_argument("--no-dashboard", action="store_true", help="Skip opening the dashboard beside the operator")
     bootstrap.add_argument("--no-watchdog", action="store_true", help="Skip the default team supervision watchdog")
+    bootstrap.add_argument("--relay-key-file", help="Bind handoffs to a paired relay before starting work")
     bootstrap.add_argument(
         "--dispatcher-thread", help="Codex thread for operator handoffs, defaults to CODEX_THREAD_ID"
     )
@@ -1080,8 +1097,17 @@ def cmd_bootstrap(args: argparse.Namespace) -> int:
         thread = args.dispatcher_thread or (os.environ.get("CODEX_THREAD_ID") if not os.environ.get(ROLE_ENV) else None)
         if args.dispatcher_endpoint and not thread:
             raise ValueError("--dispatcher-endpoint requires a launching thread")
+        if args.relay_key_file and (args.dispatcher_endpoint or args.dispatcher_thread):
+            raise ValueError("choose either a native dispatcher or a relay pair")
+        target = None
+        if args.relay_key_file:
+            if "orchestrator" not in roles:
+                raise ValueError("relay requires an orchestrator role")
+            target = relay_target(read_key(args.relay_key_file))
+        elif thread:
+            target = dispatcher_target(thread, args.dispatcher_endpoint)
         result = bootstrap_team(
-            dispatcher=dispatcher_target(thread, args.dispatcher_endpoint) if thread else None,
+            dispatcher=target,
             project_root=project_root,
             config_path=Path(args.config),
             runtime_dir=args.runtime_dir or runtime_dir_env() or str(DEFAULT_RUNTIME_DIR),
@@ -1439,7 +1465,12 @@ def authorize_cli_command(args: argparse.Namespace, config, policy_context: Poli
         authorize(config, policy_context, "team.resume")
         return
 
-    if args.command == "operator" and args.operator_command in ("bind", "bind-dispatcher", "retry-dispatch"):
+    if args.command == "operator" and args.operator_command in (
+        "bind",
+        "bind-dispatcher",
+        "retry-dispatch",
+        "serve-relay",
+    ):
         authorize(config, policy_context, "operator.metadata")
         return
 
@@ -1546,14 +1577,20 @@ def cmd_status(args: argparse.Namespace, store: Store, conn) -> int:
 
 
 def cmd_operator(args: argparse.Namespace, config, conn) -> int:
+    if args.operator_command == "serve-relay":
+        return serve_team(config, args)
     if args.operator_command == "show":
         print(f"operator: {operator_one_line(config.operator)}")
         target = conn.execute("SELECT thread, endpoint FROM dispatcher").fetchone()
-        print(
-            f"dispatcher: thread={target['thread']} endpoint={target['endpoint']}" if target else "dispatcher: unbound"
-        )
+        if not target:
+            print("dispatcher: unbound")
+        elif target["endpoint"] == "relay":
+            print(f"dispatcher: relay pair={target['thread']}")
+        else:
+            print(f"dispatcher: thread={target['thread']} endpoint={target['endpoint']}")
         for row in conn.execute(
-            """SELECT id FROM dispatch_notices ORDER BY (state IN ('uncertain','pending','unbound')) DESC, rowid DESC LIMIT 20"""
+            """SELECT id FROM dispatch_notices
+               ORDER BY (state IN ('uncertain','pending','unbound','relay_pending','relay_received')) DESC, rowid DESC LIMIT 20"""
         ):
             print(dispatch_status(conn, row["id"]))
         return 0
@@ -1571,6 +1608,10 @@ def cmd_operator(args: argparse.Namespace, config, conn) -> int:
             target = conn.execute("SELECT thread, endpoint FROM dispatcher").fetchone()
             if not target:
                 raise ValueError("bind the dispatcher first")
+            if target["endpoint"] == "relay":
+                raise ValueError(
+                    "paired handoffs are retried by relay listen; record a fresh handoff for older unbound milestones"
+                )
             conn.execute(
                 """UPDATE dispatch_notices SET state='pending', thread=?, endpoint=? WHERE id=? AND state='unbound'""",
                 (*target, args.notice),

@@ -26,7 +26,9 @@ def bind_dispatcher(conn, target, *, replace=False):
                 raise ValueError("runtime already has a different dispatcher; use operator bind-dispatcher to rebind")
             # An explicit rebind changes future routing. Never replay old decisions
             # to a different conversation or silently discard an ambiguous receipt.
-            conn.execute("UPDATE dispatch_notices SET state='superseded' WHERE state='pending'")
+            conn.execute(
+                "UPDATE dispatch_notices SET state='superseded' WHERE state IN ('pending','relay_pending','relay_received')"
+            )
         conn.execute("INSERT OR REPLACE INTO dispatcher VALUES (1, ?, ?)", target)
 
 
@@ -46,7 +48,8 @@ def record_dispatch_notice(conn, config, milestone) -> str | None:
     if milestone["ref_id"]:
         text += f"Reference: {milestone['ref_id'][:400]}\n"
     text += "Surface this handoff to the operator. Decisions and approvals remain with their named owners."
-    if kind in ("blocker", "decision") and config.config_path and "orchestrator" in config.roles:
+    via_relay = target and target["endpoint"] == "relay"
+    if not via_relay and kind in ("blocker", "decision") and config.config_path and "orchestrator" in config.roles:
         reply = shlex.join(
             [
                 "tmux-team",
@@ -65,9 +68,16 @@ def record_dispatch_notice(conn, config, milestone) -> str | None:
         )
         text += f" After the operator answers, relay their decision using {reply} with --summary and --body."
     conn.execute(
-        """INSERT INTO dispatch_notices(id, created_at, thread, endpoint, text, state)
-           VALUES (?, ?, ?, ?, ?, ?)""",
-        (notice_id, milestone["created_at"], *(target or (None, None)), text, "pending" if target else "unbound"),
+        """INSERT INTO dispatch_notices(id, created_at, thread, endpoint, text, kind, state)
+           VALUES (?, ?, ?, ?, ?, ?, ?)""",
+        (
+            notice_id,
+            milestone["created_at"],
+            *(target or (None, None)),
+            text,
+            kind,
+            "relay_pending" if via_relay else "pending" if target else "unbound",
+        ),
     )
     return notice_id
 
@@ -85,7 +95,7 @@ def dispatch_problems(conn):
         f"Dispatcher handoffs: {row['count']} {row['state']} (see operator show)"
         for row in conn.execute(
             """SELECT state, COUNT(*) AS count FROM dispatch_notices
-               WHERE state IN ('pending','uncertain','unbound') GROUP BY state"""
+               WHERE state IN ('pending','uncertain','unbound','relay_pending','relay_received') GROUP BY state"""
         )
     ]
 

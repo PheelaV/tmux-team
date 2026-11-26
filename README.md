@@ -470,7 +470,7 @@ just relay-smoke-test
 bootstrap/sleep layout smoke, the basic fake-agent workflow, bootstrap and workflow checks on isolated tmux servers
 with one-based window and pane indexes, the congestion/multiple-message workflow, and a reviewed fix carried through wake recovery, sleep/resume, and database restore.
 
-### Two-way relay prototype
+### Two-way launcher relay
 
 The local experiment sends a decision milestone from a disposable team to a launcher inbox and returns the operator's answer to the orchestrator. Each endpoint has a private SQLite database. A receipt follows the receiving transaction. A stable question ID lets either side replay a delivery after a disconnect and recover the original receipt. The paired endpoints authenticate each frame and correlate each response with its request.
 
@@ -482,7 +482,9 @@ uv run python scripts/relay_smoke.py --interactive --dumbpipe /path/to/dumbpipe
 
 The first command uses a private Unix socket. With Dumbpipe 0.40.2 the launcher connects through a loopback TCP listener and the VM side forwards to a private Unix socket. Dumbpipe can contact iroh's relay infrastructure during setup. The automated test rejects an unpaired launcher, restarts the launcher before its handoff receipt, discards a reply receipt and restarts both endpoints before replay. The interactive demo lets you type both sides of an exchange.
 
-Both modes create a fresh temporary team and launcher. The launcher inbox stands in for a Codex thread, and the prototype stops at the orchestrator's durable inbox. Cloud deployment, native thread delivery on the launcher and remote key provisioning remain future work.
+Both demo modes create a fresh temporary team and launcher. To exercise the operational bridge with real, disposable Codex threads, run `uv run python scripts/native_relay_smoke.py`, optionally with `--dumbpipe /path/to/dumbpipe`. This verifies that the original launcher receives the question and the orchestrator receives the correlated answer and a native wake.
+
+For ordinary same-host teams, bootstrap binds the launching Codex thread automatically. For a remote team, use the paired relay and a Dumbpipe tunnel. [Set up the launcher and team endpoints](docs/launcher-relay.md)
 
 Visible tmux run:
 

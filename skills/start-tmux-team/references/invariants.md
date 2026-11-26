@@ -4,6 +4,8 @@ Follow these constraints when changing or debugging tmux-team behavior. Ordinary
 
 ## Control Plane
 
+A paired relay pins one team and one local launcher conversation. The team receipt distinguishes storage on the launcher from acceptance by Codex. Operator decisions return to the orchestrator under the original notice ID.
+
 The launching Codex thread receives external decisions and final handoffs. The team control conversation may be separate. Verify the return route and receipt with `tmux-team operator show`.
 
 - Name the runtime-matched operator-agent window `tt-control`: Codex for Codex teams, Toad for ACP teams.

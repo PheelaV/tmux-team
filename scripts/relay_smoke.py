@@ -13,7 +13,22 @@ import time
 from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 
-from relay_prototype import LauncherEndpoint, TeamEndpoint, read_challenge, serve, write_frame
+from tmux_team.config import RoleConfig, TeamConfig
+from tmux_team.relay import LauncherEndpoint, TeamEndpoint, read_challenge, serve_endpoint, write_frame
+
+
+def demo_team(directory, key):
+    return TeamEndpoint(TeamConfig("relay-demo", directory, {"orchestrator": RoleConfig("orchestrator")}), key)
+
+
+def serve(directory, address, key, ready):
+    serve_endpoint(demo_team(directory, key), address, key, ready)
+
+
+def question(team, text):
+    return team.store.record_milestone(team.db, actor="orchestrator", summary=text, scope="team", kind="decision")[
+        "dispatch_notice"
+    ]
 
 
 def require(condition, detail):
@@ -142,10 +157,10 @@ def launch(target, *args):
 def smoke(root, binary):
     team_dir, launcher_dir = root / "vm", root / "launcher"
     launcher_dir.mkdir()
-    team = TeamEndpoint(team_dir)
     key, identity = secrets.token_bytes(32), secrets.token_hex(32)
+    team = demo_team(team_dir, key)
     addr = root / "vm.sock"
-    notice = team.question("Which candidate should be staged?")
+    notice = question(team, "Which candidate should be staged?")
     team.db.close()
     with vm(team_dir, addr, key), tunnel(binary, root, addr, identity) as channel:
         wrong = LauncherEndpoint(launcher_dir, channel, secrets.token_bytes(32))
@@ -180,9 +195,9 @@ def interactive(root, binary):
     team_dir, launcher_dir = root / "vm", root / "launcher"
     launcher_dir.mkdir()
     key, addr = secrets.token_bytes(32), root / "vm.sock"
-    team = TeamEndpoint(team_dir)
+    team = demo_team(team_dir, key)
     with closing(team.db):
-        notice = team.question(input("Question from the VM team: "))
+        notice = question(team, input("Question from the VM team: "))
     with vm(team_dir, addr, key), tunnel(binary, root, addr, secrets.token_hex(32)) as channel:
         launcher = LauncherEndpoint(launcher_dir, channel, key)
         with closing(launcher.db):
@@ -192,7 +207,7 @@ def interactive(root, binary):
             launcher.answer(notice, input("Reply from the operator: "))
             launcher.sync()
             receipt = launcher.db.execute("SELECT receipt FROM handoffs WHERE id=?", (notice,)).fetchone()[0]
-    team = TeamEndpoint(team_dir)
+    team = demo_team(team_dir, key)
     with closing(team.db):
         message = team.store.claim_next(team.db, "orchestrator", 30)
         require(message and message["id"] == receipt, "orchestrator receipt mismatch")

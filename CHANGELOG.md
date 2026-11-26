@@ -4,6 +4,8 @@ All notable user-visible changes should be recorded here. Keep migration notes c
 
 ## Unreleased
 
+- Paired team handoffs can now reach the local operator's native Codex thread through a Unix socket or Dumbpipe. Answers submitted from that thread return to the orchestrator inbox with a durable receipt. [Launcher relay](docs/launcher-relay.md)
+
 - Added an isolated two-way handoff prototype with a repeatable disconnect and replay test. Run `just relay-smoke-test` or pass a Dumbpipe binary to the demo for a local QUIC round trip.
 
 - Team-wide delivery watchdogs pick up due socket-permission retries between supervision ticks. A sandboxed worker can leave its completion in SQLite and continue.

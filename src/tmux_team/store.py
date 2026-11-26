@@ -327,6 +327,7 @@ class Store:
         self._ensure_column(conn, "notifications", "started_at", "TEXT")
         self._ensure_column(conn, "notifications", "failure_code", "TEXT")
         self._ensure_column(conn, "dispatch_notices", "retry_at", "INTEGER")
+        self._ensure_column(conn, "dispatch_notices", "kind", "TEXT")
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_notification_attempt ON notifications(message_id, attempt)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_events_ref ON events(ref_id, id)")
         self._ensure_column(conn, "messages", "body_hash", "TEXT REFERENCES message_bodies(digest)")

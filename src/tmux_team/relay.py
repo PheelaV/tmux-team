@@ -1,5 +1,6 @@
-"""Isolated experiment: exchange durable team questions and operator answers over a byte stream."""
+"""Exchange durable team handoffs and operator answers over a paired byte stream."""
 
+import hashlib
 import hmac
 import json
 import secrets
@@ -7,11 +8,19 @@ import socket
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
+from uuid import UUID
 
-from tmux_team.config import RoleConfig, TeamConfig
+from tmux_team.config import TeamConfig
+from tmux_team.dispatcher import bind_dispatcher
+from tmux_team.extensions.runner import HookError
+from tmux_team.service import Outgoing, TeamService
 from tmux_team.store import Store, message_transaction
 
 MAX_FRAME = 32_768
+
+
+def relay_target(key):
+    return hashlib.sha256(key).hexdigest(), "relay"
 
 
 def check_answer(text):
@@ -50,41 +59,56 @@ def read_challenge(stream):
 
 
 class TeamEndpoint:
-    def __init__(self, directory: Path):
-        # Explicit configuration keeps this experiment independent of shell
-        # discovery, active tmux panes and the installed Codex account.
-        config = TeamConfig("relay-demo", directory, {"orchestrator": RoleConfig("orchestrator")})
+    def __init__(self, config: TeamConfig, key: bytes, *, replace=False):
+        if "orchestrator" not in config.roles:
+            raise ValueError("relay requires an orchestrator role")
         self.store = Store(config)
         self.db = self.store.connect()
+        target = relay_target(key)
+        bind_dispatcher(self.db, target, replace=replace)
+        self.pair = target[0]
         self.db.execute("""CREATE TABLE IF NOT EXISTS relay_receipts (
             notice TEXT PRIMARY KEY REFERENCES dispatch_notices(id), reply TEXT, message TEXT REFERENCES messages(id))""")
-
-    def question(self, text):
-        return self.store.record_milestone(
-            self.db, actor="orchestrator", role=None, scope="team", kind="decision", summary=text
-        )["dispatch_notice"]
 
     def handle(self, request):
         action = request["action"]
         if action == "pull":
-            row = self.db.execute("""SELECT n.id,n.text FROM dispatch_notices n
+            row = self.db.execute(
+                """SELECT n.id,n.text,n.kind FROM dispatch_notices n
                 LEFT JOIN relay_receipts r ON n.id=r.notice
-                WHERE n.state='unbound' AND r.notice IS NULL ORDER BY n.rowid LIMIT 1""").fetchone()
+                WHERE n.state='relay_pending' AND n.thread=? AND r.notice IS NULL ORDER BY n.rowid LIMIT 1""",
+                (self.pair,),
+            ).fetchone()
             return dict(row) if row else None
-        notice = request["id"]
-        with message_transaction(self.db) as exports:
+        notice = str(UUID(str(request["id"])))
+        service = TeamService(self.store)
+        with message_transaction(self.db):
+            item = self.db.execute(
+                """SELECT n.kind,n.state FROM dispatch_notices n JOIN dispatcher USING(thread,endpoint)
+                   WHERE n.id=? AND n.thread=? AND n.endpoint='relay'""",
+                (notice, self.pair),
+            ).fetchone()
+            if item is None or item["state"] == "superseded":
+                raise ValueError("unknown handoff for this pair")
             if action == "received":
+                self.db.execute("INSERT OR IGNORE INTO relay_receipts(notice) VALUES (?)", (notice,))
                 self.db.execute(
-                    """INSERT OR IGNORE INTO relay_receipts(notice)
-                    SELECT id FROM dispatch_notices WHERE id=? AND state='unbound'""",
-                    (notice,),
+                    "UPDATE dispatch_notices SET state='relay_received' WHERE id=? AND state='relay_pending'", (notice,)
                 )
             saved = self.db.execute("SELECT * FROM relay_receipts WHERE notice=?", (notice,)).fetchone()
             if saved is None:
                 raise ValueError("unknown or unreceived handoff")
             if action == "received":
                 return notice
-            if action != "answer":
+            if action == "queued":
+                if not isinstance(request.get("receipt"), str) or not 0 < len(request["receipt"]) <= 256:
+                    raise ValueError("invalid native receipt")
+                self.db.execute(
+                    "UPDATE dispatch_notices SET state='queued',receipt=? WHERE id=? AND state='relay_received'",
+                    (request["receipt"], notice),
+                )
+                return notice
+            if action != "answer" or item["kind"] not in ("decision", "blocker"):
                 raise ValueError("unsupported operation")
             answer = request["text"]
             check_answer(answer)
@@ -92,26 +116,42 @@ class TeamEndpoint:
                 if saved["reply"] != answer:
                     raise ValueError("conflicting answer for handoff")
                 return saved["message"]
-            message = self.store.create_message(
-                self.db,
-                sender="operator",
-                recipient="orchestrator",
-                priority="normal",
-                summary="Operator answered a team question",
-                body=answer,
+            outgoing = Outgoing(
+                "operator",
+                "orchestrator",
+                "normal",
+                "Operator answered a team question",
+                answer,
                 correlation_key=notice,
-                after_commit=exports,
             )
-            self.db.execute("UPDATE relay_receipts SET reply=?,message=? WHERE notice=?", (answer, message.id, notice))
-        return message.id
+            # Prepare hooks outside the transaction: hook auditing can commit.
+        prepared = service.prepare_message(self.db, outgoing, "operator")
+        if (prepared.sender, prepared.recipient, prepared.correlation_key) != ("operator", "orchestrator", notice):
+            raise ValueError("a relay answer must preserve the operator, orchestrator and original notice")
+        with message_transaction(self.db) as exports:
+            if not self.db.execute(
+                "SELECT 1 FROM dispatcher WHERE thread=? AND endpoint='relay'", (self.pair,)
+            ).fetchone():
+                raise ValueError("relay was rebound")
+            saved = self.db.execute("SELECT reply,message FROM relay_receipts WHERE notice=?", (notice,)).fetchone()
+            if saved["message"]:
+                if saved["reply"] != answer:
+                    raise ValueError("conflicting answer for handoff")
+                return saved["message"]
+            result = service.persist_message(self.db, prepared, exports)
+            self.db.execute(
+                "UPDATE relay_receipts SET reply=?,message=? WHERE notice=?", (answer, result.message.id, notice)
+            )
+        service.finish_send(self.db, result, "operator")
+        return result.message.id
 
 
-def serve(directory, address, key, ready):
-    team = TeamEndpoint(directory)
+def serve_endpoint(team, address, key, ready=None):
     with socket.socket(socket.AF_UNIX) as server:
         server.bind(str(address))
         server.listen()
-        ready.set()
+        if ready:
+            ready.set()
         while True:
             conn, _ = server.accept()
             with conn, conn.makefile("rwb") as stream:
@@ -121,20 +161,23 @@ def serve(directory, address, key, ready):
                     stream.write(challenge.encode() + b"\n")
                     stream.flush()
                     request = read_frame(stream, key, b"launcher")
-                    if request["challenge"] != challenge:
+                    if request["challenge"] != challenge or not isinstance(request.get("nonce"), str):
                         raise ValueError("request belongs to another connection")
-                    result = team.handle(request)
-                    write_frame(stream, key, b"team", {"nonce": request["nonce"], "result": result})
+                    try:
+                        result = {"result": team.handle(request)}
+                    except (ValueError, HookError, PermissionError) as exc:
+                        result = {"error": str(exc)}
+                    write_frame(stream, key, b"team", {"nonce": request["nonce"], **result})
                 except (OSError, EOFError, KeyError, ValueError, TypeError):
                     # The peer retries from its own durable state after disconnect.
                     continue
 
 
 class LauncherEndpoint:
-    def __init__(self, directory: Path, address: Path | tuple[str, int], key: bytes):
+    def __init__(self, directory: Path, address: Path | tuple[str, int], key: bytes, db=None):
         self.address = address
         self.key = key
-        self.db = sqlite3.connect(directory / "launcher.sqlite")
+        self.db = db if db is not None else sqlite3.connect(directory / "launcher.sqlite")
         self.db.row_factory = sqlite3.Row
         self.db.execute("""CREATE TABLE IF NOT EXISTS handoffs (
             id TEXT PRIMARY KEY, text TEXT NOT NULL, received INTEGER DEFAULT 0, answer TEXT, receipt TEXT)""")
@@ -158,6 +201,8 @@ class LauncherEndpoint:
             response = read_frame(stream, self.key, b"team")
         if response["nonce"] != nonce:
             raise ValueError("receipt belongs to another request")
+        if "error" in response:
+            raise ValueError(response["error"])
         return response["result"]
 
     def pull(self):
@@ -171,16 +216,14 @@ class LauncherEndpoint:
                 )
                 if not saved.rowcount:
                     raise ValueError("conflicting content for handoff ID")
+                self.save_for_thread(item)
         return item
 
+    def save_for_thread(self, item):
+        """The standalone transport demo uses the launcher inbox alone."""
+
     def answer(self, notice, text):
-        check_answer(text)
-        with self.db:
-            changed = self.db.execute(
-                "UPDATE handoffs SET answer=? WHERE id=? AND (answer IS NULL OR answer=?)", (text, notice, text)
-            ).rowcount
-            if not changed:
-                raise ValueError("unknown handoff or conflicting answer")
+        save_answer(self.db, notice, text)
 
     def sync(self):
         while self.pull():
@@ -201,3 +244,13 @@ class LauncherEndpoint:
                 message = self.exchange("answer", id=notice, text=row["answer"])
                 with self.db:
                     self.db.execute("UPDATE handoffs SET receipt=? WHERE id=?", (message, notice))
+
+
+def save_answer(db, notice, text):
+    check_answer(text)
+    with db:
+        changed = db.execute(
+            "UPDATE handoffs SET answer=? WHERE id=? AND (answer IS NULL OR answer=?)", (text, notice, text)
+        ).rowcount
+        if not changed:
+            raise ValueError("unknown handoff or conflicting answer")

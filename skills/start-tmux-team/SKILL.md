@@ -9,6 +9,8 @@ Use `tmux-team` as the control plane for visible agent roles in tmux. The dispat
 
 ## Reference Routing
 
+For remote launches, capture the operator's local Codex thread and run `tmux-team relay listen` on the launcher. Bind the team with `--relay-key-file` at bootstrap. Relay an explicit answer with the command in the handoff, then verify the team message ID with `relay status`.
+
 Use this file for ordinary bootstrap, role startup, and day-to-day operation.
 
 Read `references/invariants.md` when changing tmux-team behavior, debugging delivery/layout/lifecycle/recovery, migrating an existing team, or resolving a conflict between runtime state and expectations. Read `references/team-shapes.md` only for non-default role shapes. Read `references/acp-runtime.md` before bootstrapping, operating, or switching an external ACP TUI runtime; Codex-only teams do not need it.
