@@ -231,6 +231,8 @@ tmux-team resume
 
 ## How It Works
 
+Track a delegated outcome across worker pauses, inspect legitimate external waits and review private upgrade proposals. Enable active escalation after an observation pilot. [Task supervision and improvement reviews](docs/task-supervision.md)
+
 `tmux-team` is a small Python CLI backed by SQLite, TOML config, and tmux windows. Codex roles use app-server wake
 turns; experimental ACP roles use an external TUI control socket.
 

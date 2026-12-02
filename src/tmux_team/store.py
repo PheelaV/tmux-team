@@ -16,6 +16,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+from . import supervision
 from .acp_tui import ACPControlError, ACPSessionMismatch, send_control_request
 from .app_server import AppServerError, submit_app_server_wake
 from .config import RoleConfig, TeamConfig
@@ -321,13 +322,19 @@ class Store:
             CREATE INDEX IF NOT EXISTS idx_watchdog_runners_state_updated
               ON watchdog_runners(state, updated_at);
             """
+            + supervision.SCHEMA
         )
         conn.execute("BEGIN IMMEDIATE")
         self._ensure_column(conn, "notifications", "attempt", "INTEGER")
+        for table in ("messages", "obligations"):
+            self._ensure_column(conn, table, "supervised_task", "TEXT REFERENCES supervised_tasks(task)")
+            conn.execute(f"CREATE INDEX IF NOT EXISTS idx_{table}_supervised_task ON {table}(supervised_task)")
+        self._ensure_column(conn, "obligations", "accepted_action_at", "TEXT")
         self._ensure_column(conn, "notifications", "started_at", "TEXT")
         self._ensure_column(conn, "notifications", "failure_code", "TEXT")
         self._ensure_column(conn, "dispatch_notices", "retry_at", "INTEGER")
         self._ensure_column(conn, "dispatch_notices", "kind", "TEXT")
+        self._ensure_column(conn, "dispatch_notices", "relay_offered", "INTEGER NOT NULL DEFAULT 0")
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_notification_attempt ON notifications(message_id, attempt)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_events_ref ON events(ref_id, id)")
         self._ensure_column(conn, "messages", "body_hash", "TEXT REFERENCES message_bodies(digest)")
@@ -450,6 +457,8 @@ class Store:
                 normalize_message_kind(message_kind),
             ),
         )
+        if message_kind == "task" and self.config.supervision != "off":
+            supervision.enroll(conn, self.config, message_id, sender, recipient, related_to, now)
         if wake_method is not None:
             conn.execute(
                 "INSERT INTO wake_requests(message_id,method,due) VALUES(?,?,?)", (message_id, wake_method, now)
@@ -1004,20 +1013,40 @@ class Store:
         goal: str | None,
         created_by: str,
         next_update_at: str | None = None,
+        task: str | None = None,
     ) -> sqlite3.Row:
         if self.get_role(conn, role) is None:
             raise KeyError(f"Unknown role: {role}")
         now = utc_now()
         obligation_id = new_obligation_id()
+        root = supervision.task_for(conn, task) if task else None
+        if root is None and next_update_at and self.config.supervision != "off":
+            root = supervision.current_assignment(conn, role)
+        if root and not next_update_at:
+            raise ValueError("a supervised action needs a checkpoint (--next-update-in)")
+        if root:
+            supervision.check_assignment(conn, root, role)
         conn.execute(
             """
             INSERT INTO obligations(
               id, role, status, summary, current_summary, goal,
-              created_by, created_at, updated_at, last_update_at, next_update_at
+              created_by, created_at, updated_at, last_update_at, next_update_at, supervised_task
             )
-            VALUES (?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (obligation_id, role, summary, summary, empty_to_none(goal), created_by, now, now, now, next_update_at),
+            (
+                obligation_id,
+                role,
+                summary,
+                summary,
+                empty_to_none(goal),
+                created_by,
+                now,
+                now,
+                now,
+                next_update_at,
+                root,
+            ),
         )
         self.record_event(
             conn,
@@ -2609,6 +2638,8 @@ class Store:
     ) -> None:
         now = utc_now()
         payload_json = json.dumps(payload, sort_keys=True)
+        if self.config.supervision != "off":
+            supervision.on_transition(conn, event_type, ref_id, actor, payload, now)
         conn.execute(
             "INSERT INTO events(created_at, type, actor, ref_id, payload_json) VALUES (?, ?, ?, ?, ?)",
             (now, event_type, actor, ref_id, payload_json),

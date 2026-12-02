@@ -1802,10 +1802,14 @@ def supervision_guidance(role: str) -> str:
         f"Before parking with a promised follow-up, check `tmux-team obligation list --role {role}`. "
         "Start or update one obligation with its goal and next update. For an external decision, pause it with "
         "a reason and review time. Close it with evidence when resolved. Keep one-shot steps as inbox todos.\n"
+        "Link the action with obligation start --task MESSAGE --next-update-in DURATION. "
+        "Keep investigating safe alternatives while a risky action is on hold.\n"
     )
     if role == "orchestrator":
         follow_up += (
             "After delegating across roles, own the outstanding integration or acceptance checkpoint. "
+            "Use send --related-to MESSAGE for child assignments. Use supervision wait for a confirmed external "
+            "dependency and supervision close with acceptance evidence for a finished outcome. "
             "Verify a delivery watchdog covers it and has ticked. If coverage is missing, coordinate with "
             "tt-control to restore it and retry existing wakes. Respect an operator's decision to pause supervision. "
             "When work needs an external decision, record one `milestone add --team --kind blocker` with the exact "

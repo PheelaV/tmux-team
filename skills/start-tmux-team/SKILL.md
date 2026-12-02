@@ -237,6 +237,8 @@ Use `tmux-team watchdog` for report-only durable-state checks. Use delivery-enab
 
 Before parking with a promised follow-up, look up the owner's obligations. Record the next update or pause with a review time, then close the obligation with evidence. After fan-out, the orchestrator owns any remaining integration checkpoint. Bootstrap supplies one team-wide delivery runner unless the operator opts out with `--no-watchdog`. During a supervision review, check its scope, delivery method and last tick. Trace missed replies by their existing message IDs. Send a correction through the orchestrator to the affected owners, then verify the receipts and record the outcome in a milestone.
 
+Carry parent message IDs with `send --related-to` and `obligation start --task MESSAGE --next-update-in DURATION`. Keep an investigator on safe next steps during a hold. The accountable supervisor records a genuine external dependency with `supervision wait` and closes the outcome with evidence. Use result milestones for intermediate work. Private improvement drafts are advisory and require the operator's signed decision on the exact revision.
+
 Use `tmux-team sleep` to snapshot bindings, watchdogs, and launch settings. Use `tmux-team resume` to verify and
 restore saved sessions before reactivating roles. Codex restores the saved thread's permissions.
 

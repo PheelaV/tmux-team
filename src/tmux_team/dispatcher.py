@@ -36,7 +36,7 @@ def record_dispatch_notice(conn, config, milestone) -> str | None:
     kind = milestone["kind"]
     if milestone["actor"] not in ("operator", "orchestrator"):
         return None
-    if kind not in ("blocker", "decision") and not (
+    if kind not in ("blocker", "decision", "improvement") and not (
         kind in ("complete", "completion") and milestone["scope"] == "team"
     ):
         return None

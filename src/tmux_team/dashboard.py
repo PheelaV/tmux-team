@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import ClassVar
 
+from . import supervision
 from .config import TeamConfig, load_config, role_scratchpad_path
 from .dispatcher import dispatch_problems
 from .display import (
@@ -75,6 +76,7 @@ class DashboardSnapshot:
     pane_previews: tuple[dict[str, object], ...]
     alerts: tuple[DashboardAlert, ...]
     alert_history: tuple[DashboardAlert, ...]
+    supervised_tasks: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -126,6 +128,11 @@ def collect_dashboard_snapshot(
     alerts: list[DashboardAlert] = []
     if role_filter is None:
         alerts.extend(DashboardAlert(problem) for problem in dispatch_problems(conn))
+    if store.config.supervision != "off":
+        alerts.extend(
+            DashboardAlert(f"Unattended {r['task']} | owner {r['owner']} | {r['reason']}")
+            for r in supervision.open_episodes(conn, role_filter)
+        )
 
     for role in roles:
         role_name = str(role["name"])
@@ -217,7 +224,8 @@ def collect_dashboard_snapshot(
                     "confidence": "authoritative",
                     "obligation_id": str(obligation["id"]),
                     "state": str(obligation["status"]),
-                    "summary": str(obligation["current_summary"]),
+                    "summary": (f"{obligation['supervised_task']} | " if obligation["supervised_task"] else "")
+                    + str(obligation["current_summary"]),
                     "updated": format_age(str(obligation["updated_at"])),
                     "next_update": str(obligation["next_update_at"] or "-"),
                     "paused_reason": str(obligation["paused_reason"] or "-"),
@@ -332,6 +340,9 @@ def collect_dashboard_snapshot(
         pane_previews=tuple(pane_rows),
         alerts=tuple(alerts),
         alert_history=tuple(alert_history),
+        supervised_tasks=tuple(supervision.snapshot(conn, role_filter, active_limit))
+        if store.config.supervision != "off"
+        else (),
     )
 
 
@@ -409,6 +420,7 @@ def render_dashboard_snapshot(snapshot: DashboardSnapshot, *, provenance: bool =
     lines.extend(format_table(ROLE_TABLE_HEADERS, role_table_rows(snapshot, codex_limit=32, active_limit=54)))
     lines.extend(["", "Active Work [source=runtime-db todo]"])
     lines.extend(indent_lines(active_lines(snapshot.active_messages, provenance=provenance), "  "))
+    lines.extend(indent_lines(snapshot.supervised_tasks, "  "))
     lines.extend(["", "Obligations [source=runtime-db]"])
     lines.extend(indent_lines(obligation_lines(snapshot.obligations, provenance=provenance), "  "))
     lines.extend(["", "Watchdog Runners [source=watchdog/runtime-db]"])
@@ -808,7 +820,8 @@ def run_textual_dashboard(
             self.query_one("#active", Static).update(
                 section_panel(
                     "Active Work",
-                    active_lines(snapshot.active_messages, rich=True, provenance=provenance, palette=palette),
+                    active_lines(snapshot.active_messages, rich=True, provenance=provenance, palette=palette)
+                    + [rich_escape(line) for line in snapshot.supervised_tasks],
                     palette=palette,
                 )
             )

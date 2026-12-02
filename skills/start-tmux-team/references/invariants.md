@@ -4,6 +4,8 @@ Follow these constraints when changing or debugging tmux-team behavior. Ordinary
 
 ## Control Plane
 
+Supervision follows the parent assignment across roles. Record accepted next actions as linked obligations with checkpoints. Record a dependency, external party, internal follow-up owner and review time for a genuine wait. Acknowledging a watchdog wake leaves the disposition open. Review suggestions are inert until an operator approves their exact revision.
+
 A paired relay pins one team and one local launcher conversation. The team receipt distinguishes storage on the launcher from acceptance by Codex. Operator decisions return to the orchestrator under the original notice ID.
 
 The launching Codex thread receives external decisions and final handoffs. The team control conversation may be separate. Verify the return route and receipt with `tmux-team operator show`.

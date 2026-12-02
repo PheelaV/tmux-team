@@ -282,6 +282,8 @@ Message completion is durable state. Conversational completion replies are expli
 
 Before parking with a commitment that survives the turn, identify its owner, next update or review time, and closure evidence. The orchestrator owns cross-role acceptance until the outstanding evidence or decision is reconciled. Reuse the obligation when the checkpoint changes.
 
+Link child assignments and accepted actions to the parent task. A pause can hold one action while another investigator works. The supervisor settles the parent through accepted work, a documented external wait or closure evidence. Recovery preserves one owner alert per unresolved episode. Private review proposals require signed revision-specific approval for adoption.
+
 When progress requires an external decision, record a blocker or decision milestone with the question, evidence and owner. At team completion record a team-wide completion milestone. Check the dispatcher delivery receipt before calling a pause or closeout healthy. A queue receipt proves the handoff reached the destination queue. Approval requires a decision by the named owner.
 
 Long-running monitoring work must not be hidden as an indefinitely acknowledged inbox task.

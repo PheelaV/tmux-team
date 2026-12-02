@@ -58,6 +58,9 @@ class TeamConfig:
     policy: TeamPolicy = field(default_factory=TeamPolicy)
     extensions: ExtensionSettings = field(default_factory=ExtensionSettings)
     operator: OperatorConfig = field(default_factory=OperatorConfig)
+    supervision: str = "observe"
+    improvement_reviews: bool = True
+    review_sampling: bool = False
 
 
 class ConfigError(RuntimeError):
@@ -152,6 +155,12 @@ def load_config(
             policy=role_policy,
         )
 
+    supervision = team_data.get("supervision", "observe")
+    if supervision not in ("off", "observe", "active"):
+        raise ConfigError("team.supervision must be off, observe or active")
+    for key in ("improvement_reviews", "review_sampling"):
+        if key in team_data and not isinstance(team_data[key], bool):
+            raise ConfigError(f"team.{key} must be a boolean")
     config = TeamConfig(
         name=team_name,
         runtime_dir=runtime_dir,
@@ -161,6 +170,9 @@ def load_config(
         project_root=project_root.resolve(),
         policy=team_policy,
         extensions=extension_settings,
+        supervision=supervision,
+        improvement_reviews=team_data.get("improvement_reviews", True),
+        review_sampling=team_data.get("review_sampling", False),
     )
     try:
         validate_hierarchy(config)

@@ -4,6 +4,8 @@ All notable user-visible changes should be recorded here. Keep migration notes c
 
 ## Unreleased
 
+- Added observation-first task supervision, deduplicated owner escalation, and private incident and weekly improvement proposals with signed revision approval. Existing teams can enroll individual tasks. [Operation and research credits](docs/task-supervision.md)
+
 - Paired team handoffs can now reach the local operator's native Codex thread through a Unix socket or Dumbpipe. Answers submitted from that thread return to the orchestrator inbox with a durable receipt. [Launcher relay](docs/launcher-relay.md)
 
 - Added an isolated two-way handoff prototype with a repeatable disconnect and replay test. Run `just relay-smoke-test` or pass a Dumbpipe binary to the demo for a local QUIC round trip.

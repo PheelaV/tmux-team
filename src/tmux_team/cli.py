@@ -10,11 +10,12 @@ import subprocess
 import sys
 import time
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from . import __version__
+from . import __version__, improvements, supervision, supervision_cli
 from .acp_providers import resolve_acp_provider
 from .acp_tui import ACPControlError, control_socket_path, send_control_request
 from .app_server import AppServerClient, AppServerError
@@ -110,6 +111,7 @@ from .store import (
     normalize_watchdog_runner_name,
     parse_utc_datetime,
     pending_count_from_state_counts,
+    utc_now,
 )
 from .trace import format_message_trace, message_trace
 from .watchdog_runner import (
@@ -189,6 +191,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return cmd_ext(args, config)
 
             service = TeamService(store, context=policy_context)
+            if args.command in ("supervision", "improvement"):
+                actor = policy_context.actor or "operator"
+                if args.command == "supervision":
+                    return supervision_cli.supervision_command(store, conn, args, actor)
+                return supervision_cli.improvement_command(store, conn, args, actor)
             if args.command == "review":
                 result = review_action(
                     service,
@@ -305,6 +312,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     subparsers = parser.add_subparsers(dest="command")
+    supervision_cli.add_commands(subparsers)
 
     init = subparsers.add_parser("init", help="Create a project team config")
     init.add_argument("--config", help="Config path to create")
@@ -750,6 +758,7 @@ def build_parser() -> argparse.ArgumentParser:
     obligation_start = obligation_sub.add_parser("start", help="Start a role-owned obligation")
     obligation_start.add_argument("--role", help=f"Owning role; defaults to --actor or ${ROLE_ENV}")
     obligation_start.add_argument("--summary", required=True, help="Concise obligation summary")
+    obligation_start.add_argument("--task", help="Link this accepted action to a supervised assignment")
     obligation_start.add_argument("--goal", help="Done condition or longer-lived objective")
     obligation_start.add_argument("--next-update-in", help="Expected next update duration, e.g. 15m")
 
@@ -1316,6 +1325,7 @@ def apply_actor_defaults(args: argparse.Namespace, policy_context: PolicyContext
         if args.actor is None:
             args.actor = policy_context.actor or "operator"
     if args.command == "obligation":
+        args.actor = policy_context.actor or "operator"
         if args.role is None and (args.obligation_command != "list" or policy_context.actor != "operator"):
             args.role = policy_context.actor
         if args.obligation_command != "list" and args.role is None:
@@ -1890,6 +1900,7 @@ def cmd_obligation(args: argparse.Namespace, store: Store, conn) -> int:
             goal=args.goal,
             created_by=args.actor or "operator",
             next_update_at=obligation_next_update_at(args.next_update_in),
+            task=args.task,
         )
         print(obligation_one_line(row))
         return 0
@@ -2395,6 +2406,8 @@ def cmd_watchdog_run(args: argparse.Namespace, store: Store, service: TeamServic
     window = current_tmux_window()
     process_id = os.getpid()
     iteration = 0
+    reviewer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="team-review")
+    review_job = None
     try:
         while True:
             try:
@@ -2467,6 +2480,12 @@ def cmd_watchdog_run(args: argparse.Namespace, store: Store, service: TeamServic
                 )
                 service.retry_wakes(conn, effective_role, (f"watchdog:{name}", target))
                 if not effective_role:
+                    if store.config.supervision != "off":
+                        supervision.run_supervision(
+                            service, conn, effective_interval, effective_delivery, now.isoformat()
+                        )
+                        if store.config.improvement_reviews and (review_job is None or review_job.done()):
+                            review_job = reviewer.submit(improvements.background_pass, store, now.isoformat())
                     for result in retry_dispatches(conn):
                         print(result)
             if findings:
@@ -2476,7 +2495,7 @@ def cmd_watchdog_run(args: argparse.Namespace, store: Store, service: TeamServic
                     service,
                     conn,
                     name=name,
-                    findings=findings,
+                    findings=[f for f in findings if f["kind"] != "unattended_task"],
                     scope_role=effective_role,
                     notify_role=effective_notify_role,
                     delivery_method=effective_delivery,
@@ -2505,6 +2524,8 @@ def cmd_watchdog_run(args: argparse.Namespace, store: Store, service: TeamServic
     except Exception as exc:
         stop_watchdog_runner_if_exists(store, conn, name=name, state="failed", error=str(exc), actor=name)
         raise
+    finally:
+        reviewer.shutdown()
 
 
 def deliver_watchdog_pressure(
@@ -2838,6 +2859,15 @@ def sleep_watchdog_interval(
                 and row["delivery_method"] not in ("", "none", "report-only")
             ):
                 service.retry_wakes(conn, None, permission_failures_only=True)
+                if (
+                    store.config.supervision == "active"
+                    and conn.execute(
+                        "SELECT 1 FROM unattended WHERE settled IS NULL AND owner_message IS NULL LIMIT 1"
+                    ).fetchone()
+                ):
+                    supervision.run_supervision(
+                        service, conn, int(row["interval_seconds"]), row["delivery_method"], utc_now()
+                    )
                 retry_dispatches(conn, between_ticks=True)
             next_delivery_check = time.monotonic() + 5
 
@@ -3666,6 +3696,24 @@ def watchdog_findings(
                 "ref": row["name"],
                 "summary": row["paused_reason"] or row["last_finding_summary"] or "paused watchdog runner review due",
             }
+        )
+    if store.config.supervision == "active" and findings:
+        covered = supervision.covered_findings(conn, now.isoformat())
+        findings = [
+            f
+            for f in findings
+            if f["ref"] not in covered or f["kind"] in ("review_missing", "review_overdue", "urgent_pending")
+        ]
+    if store.config.supervision != "off":
+        findings.extend(
+            {
+                "kind": "unattended_task",
+                "severity": "warning",
+                "role": r["owner"],
+                "ref": r["task"],
+                "summary": r["reason"],
+            }
+            for r in supervision.open_episodes(conn, role)
         )
     return findings
 

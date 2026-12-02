@@ -73,12 +73,13 @@ class TeamEndpoint:
     def handle(self, request):
         action = request["action"]
         if action == "pull":
-            row = self.db.execute(
-                """SELECT n.id,n.text,n.kind FROM dispatch_notices n
-                LEFT JOIN relay_receipts r ON n.id=r.notice
-                WHERE n.state='relay_pending' AND n.thread=? AND r.notice IS NULL ORDER BY n.rowid LIMIT 1""",
-                (self.pair,),
-            ).fetchone()
+            with self.db:
+                row = self.db.execute(
+                    """UPDATE dispatch_notices SET relay_offered=1 WHERE id=(
+                        SELECT id FROM dispatch_notices WHERE state='relay_pending' AND thread=?
+                        ORDER BY rowid LIMIT 1) RETURNING id,text,kind""",
+                    (self.pair,),
+                ).fetchone()
             return dict(row) if row else None
         notice = str(UUID(str(request["id"])))
         service = TeamService(self.store)
