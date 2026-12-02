@@ -463,6 +463,9 @@ def bootstrap_team(
         acp_provider=acp_provider,
     )
     write_role_env_files(config_path, role_bindings)
+    bound_store = Store(load_config(config_path))
+    with closing(bound_store.connect()) as conn:
+        bound_store.sync_roles(conn, bound_store.config.roles.values())
     write_role_scratchpads(config_path, initial_goal=goal)
 
     if start_dashboard:
@@ -1813,7 +1816,8 @@ def supervision_guidance(role: str) -> str:
             "Verify a delivery watchdog covers it and has ticked. If coverage is missing, coordinate with "
             "tt-control to restore it and retry existing wakes. Respect an operator's decision to pause supervision. "
             "When work needs an external decision, record one `milestone add --team --kind blocker` with the exact "
-            "question and evidence before parking. At final handoff use --team --kind completion. Verify the "
+            "question, evidence and --ref ASSIGNMENT before parking. At final handoff use --team --kind completion "
+            "--ref CLOSED_ROOT. Verify the "
             "dispatcher receipt via `tmux-team operator show` and escalate a missing route to tt-control. "
             "A queued handoff grants no approval.\n"
         )

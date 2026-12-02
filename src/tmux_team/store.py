@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import logging
+import re
 import secrets
 import shlex
 import shutil
@@ -45,7 +47,7 @@ OBLIGATION_STATES = OBLIGATION_VISIBLE_STATES + ("done", "failed", "cancelled")
 TODO_STATES = ("open", "done", "superseded")
 WATCHDOG_RUNNER_STATES = ("running", "paused", "stopped", "failed")
 PRIORITY_ORDER = {"urgent": 0, "high": 1, "normal": 2, "low": 3}
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 AfterCommit = list[Callable[[], None]]
 
 
@@ -56,7 +58,10 @@ def message_transaction(conn: sqlite3.Connection) -> Iterator[AfterCommit]:
         conn.execute("BEGIN IMMEDIATE")
         yield exports
     for export in exports:
-        export()
+        try:
+            export()
+        except OSError as exc:
+            logging.getLogger(__name__).warning("SQLite transaction committed. Local file export failed: %s", exc)
 
 
 @dataclass(frozen=True)
@@ -92,7 +97,7 @@ class Store:
         self.milestones_path = self.runtime_dir / "milestones.jsonl"
         self.messages_dir = self.runtime_dir / "messages"
 
-    def connect(self) -> sqlite3.Connection:
+    def connect(self, *, initialize_roles: bool = True) -> sqlite3.Connection:
         self.runtime_dir.mkdir(parents=True, exist_ok=True)
         self.messages_dir.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(self.db_path)
@@ -110,8 +115,9 @@ class Store:
                         raise
                     time.sleep(0.05)
             self.init_schema(conn)
-            conn.execute("BEGIN IMMEDIATE")
-            self.sync_roles(conn, self.config.roles.values())
+            if initialize_roles:
+                conn.execute("BEGIN IMMEDIATE")
+                self.sync_roles(conn, self.config.roles.values(), initialize_only=True)
         except BaseException:
             conn.close()
             raise
@@ -254,6 +260,10 @@ class Store:
               error TEXT
             );
             CREATE INDEX IF NOT EXISTS idx_dispatch_state ON dispatch_notices(state, created_at);
+            CREATE TABLE IF NOT EXISTS watchdog_urgent_findings (
+              pressure_group TEXT NOT NULL, kind TEXT NOT NULL, ref TEXT NOT NULL,
+              PRIMARY KEY(pressure_group,kind,ref)
+            );
 
             CREATE TABLE IF NOT EXISTS obligations (
               id TEXT PRIMARY KEY,
@@ -335,6 +345,11 @@ class Store:
         self._ensure_column(conn, "dispatch_notices", "retry_at", "INTEGER")
         self._ensure_column(conn, "dispatch_notices", "kind", "TEXT")
         self._ensure_column(conn, "dispatch_notices", "relay_offered", "INTEGER NOT NULL DEFAULT 0")
+        self._ensure_column(conn, "dispatch_notices", "task", "TEXT REFERENCES supervised_tasks(task)")
+        self._ensure_column(conn, "dispatch_notices", "reminder_for", "TEXT REFERENCES dispatch_notices(id)")
+        self._ensure_column(conn, "dispatch_notices", "queued_at", "TEXT")
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_dispatch_reminder ON dispatch_notices(reminder_for)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_episode_notice ON unattended(notice) WHERE notice IS NOT NULL")
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_notification_attempt ON notifications(message_id, attempt)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_events_ref ON events(ref_id, id)")
         self._ensure_column(conn, "messages", "body_hash", "TEXT REFERENCES message_bodies(digest)")
@@ -342,6 +357,34 @@ class Store:
         self._ensure_column(conn, "messages", "related_to", "TEXT")
         self._ensure_column(conn, "messages", "supersedes", "TEXT")
         self._ensure_column(conn, "messages", "message_kind", "TEXT NOT NULL DEFAULT 'task'")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_messages_correlation ON messages(correlation_key)")
+        if current_version < 14:
+            # Older runners recorded the urgent references only in the dispatched alert body.
+            for alert in conn.execute("""SELECT correlation_key,body_hash FROM messages WHERE sender LIKE 'watchdog:%'
+                    AND message_kind='task' AND priority='urgent' AND body_hash IS NOT NULL
+                    AND correlation_key IS NOT NULL AND state IN ('queued','notified','retrying','claimed','acknowledged')"""):
+                try:
+                    body = archived_body(conn, alert["body_hash"]).decode()
+                except ValueError:
+                    continue  # An unreadable archive cannot attest that a finding was reported.
+                refs = re.findall(r"^- severity=urgent kind=(\S+) role=\S+ ref=(\S+) summary=", body, re.MULTILINE)
+                conn.executemany(
+                    "INSERT OR IGNORE INTO watchdog_urgent_findings VALUES(?,?,?)",
+                    ((alert["correlation_key"], kind, ref) for kind, ref in refs),
+                )
+            conn.execute(
+                """UPDATE dispatch_notices SET task=e.task FROM unattended e WHERE e.notice=dispatch_notices.id"""
+            )
+            conn.execute("""UPDATE dispatch_notices SET task=m.supervised_task FROM events e JOIN messages m ON m.id=e.ref_id
+                WHERE e.type='milestone.recorded' AND json_extract(e.payload_json,'$.dispatch_notice')=dispatch_notices.id
+                AND m.supervised_task IS NOT NULL""")
+        conn.execute("""CREATE VIEW IF NOT EXISTS unanswered_dispatches AS
+            SELECT n.* FROM dispatch_notices n JOIN dispatcher d USING(thread,endpoint)
+            JOIN supervised_tasks t ON t.task=n.task
+            WHERE n.state='queued' AND n.kind IN ('decision','blocker') AND t.closed IS NULL
+            AND NOT EXISTS(SELECT 1 FROM unattended e WHERE e.notice=n.id AND e.settled IS NOT NULL)
+            AND NOT EXISTS(SELECT 1 FROM messages m WHERE m.correlation_key=n.id AND m.sender='operator'
+                AND m.recipient='orchestrator' AND m.message_kind='task' AND m.state NOT LIKE 'blocked_by_role_%')""")
         self._ensure_column(conn, "obligations", "goal", "TEXT")
         for column in ("paused_reason", "paused_at", "paused_by", "review_at"):
             self._ensure_column(conn, "obligations", column, "TEXT")
@@ -381,10 +424,14 @@ class Store:
         ).fetchone()
         return row is not None
 
-    def sync_roles(self, conn: sqlite3.Connection, roles: Iterable[RoleConfig]) -> None:
+    def sync_roles(
+        self, conn: sqlite3.Connection, roles: Iterable[RoleConfig], *, initialize_only: bool = False
+    ) -> None:
         now = utc_now()
         for role in roles:
             existing = conn.execute("SELECT name FROM roles WHERE name = ?", (role.name,)).fetchone()
+            if existing and initialize_only:
+                continue
             capabilities_json = json.dumps(role.capabilities, sort_keys=True)
             if existing:
                 conn.execute(
@@ -425,6 +472,15 @@ class Store:
     ) -> Message:
         now = utc_now()
         message_id = new_message_id()
+        if correlation_key and sender == "operator" and recipient == "orchestrator" and message_kind == "task":
+            question = conn.execute(
+                "SELECT task FROM dispatch_notices WHERE id=? AND kind IN ('decision','blocker') AND task IS NOT NULL",
+                (correlation_key,),
+            ).fetchone()
+            if question:
+                if related_to and supervision.task_for(conn, related_to) != question["task"]:
+                    raise ValueError("operator answer belongs to a different supervised outcome")
+                related_to = question["task"]
         body_path = self.messages_dir / f"{message_id}.md"
         body_bytes = body.encode("utf-8")
         if after_commit is None:
@@ -2645,7 +2701,10 @@ class Store:
             (now, event_type, actor, ref_id, payload_json),
         )
         if after_commit is None:
-            self.export_event(now, event_type, actor, ref_id, payload)
+            try:
+                self.export_event(now, event_type, actor, ref_id, payload)
+            except OSError as exc:
+                logging.getLogger(__name__).warning("Could not export SQLite event %s: %s", event_type, exc)
         else:
             after_commit.append(lambda: self.export_event(now, event_type, actor, ref_id, payload))
 

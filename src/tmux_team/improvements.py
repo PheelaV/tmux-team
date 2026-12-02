@@ -207,7 +207,7 @@ def stage(store, db, pattern, now, instruction=None, conditions=None):
 
 def background_pass(store, now):
     try:
-        with closing(store.connect()) as db:
+        with closing(store.connect(initialize_roles=False)) as db:
             run_reviews(store, db, now)
     except Exception:
         logging.exception("Private improvement review deferred until next supervision pass")

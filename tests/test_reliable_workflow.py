@@ -378,6 +378,47 @@ can_send_to=["reviewer"]
             self.assertEqual(wake.call_count, 2)
         self.assertEqual(self.conn.execute("SELECT count(*) FROM messages").fetchone()[0], 3)
 
+    def test_new_urgent_finding_gets_one_update_while_prior_warning_is_open(self):
+        first = self.task()
+        with self.conn:
+            self.conn.execute("UPDATE messages SET created_at='2000' WHERE id=?", (first.message.id,))
+        args = ("watchdog", "run", "--name", "pressure", "--once", "--role", "worker", "--delivery", "app-server-turn")
+        self.cli("operator", *args)
+        self.cli(
+            "orchestrator",
+            "send",
+            "--to",
+            "worker",
+            "--priority",
+            "urgent",
+            "--summary",
+            "New decision",
+            "--body",
+            "Check now",
+        )
+        self.assertIn("priority=urgent", self.cli("operator", *args))
+        self.assertIn("pressure_skipped", self.cli("operator", *args))
+        with self.conn:
+            self.conn.execute("DELETE FROM watchdog_urgent_findings")
+            self.conn.execute("PRAGMA user_version=13")
+        self.assertIn("pressure_skipped", self.cli("operator", *args))
+        alerts = self.conn.execute("SELECT * FROM messages WHERE sender='watchdog:pressure' ORDER BY rowid").fetchall()
+        self.assertEqual([row["priority"] for row in alerts], ["high", "urgent"])
+        self.assertIn("New decision", self.store.read_message_body(self.conn, alerts[-1]))
+
+    def test_export_failure_returns_committed_id_and_submits_wake(self):
+        with FakeAppServer() as server, patch("socket.create_connection", side_effect=server.create_connection):
+            self.store.bind_role_app_server(self.conn, "worker", server.endpoint, "worker-thread")
+            with patch.object(Store, "export_event", side_effect=OSError("export unavailable")):
+                output = self.cli("orchestrator", "send", "--to", "worker", "--summary", "Check", "--body", "Once")
+            rows = self.conn.execute(
+                "SELECT m.id,w.attempts FROM messages m JOIN wake_requests w ON w.message_id=m.id"
+            ).fetchall()
+            self.assertEqual(len(rows), 1)
+            self.assertIn(rows[0]["id"], output)
+            self.assertEqual(rows[0]["attempts"], 1)
+            self.assertEqual(server.methods.count("thread/queue/add"), 1)
+
     def test_interrupted_external_delivery_retries_after_lease(self):
         with patch.object(Store, "notify_role", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
             self.task()

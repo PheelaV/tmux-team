@@ -495,8 +495,8 @@ Bootstrap captures the invoking Codex process's `CODEX_THREAD_ID` and its accoun
 
 ```bash
 tmux-team operator bind-dispatcher <launching-thread-uuid>
-tmux-team milestone add --team --kind blocker --summary "Which destination can receive the build?" --ref docs/release.md
-tmux-team milestone add --team --kind completion --summary "Candidate verified and ready for review" --ref docs/results.md
+tmux-team milestone add --team --kind blocker --summary "Which destination can receive the build?" --ref "$ASSIGNMENT"
+tmux-team milestone add --team --kind completion --summary "Candidate verified and accepted" --ref "$CLOSED_ROOT"
 tmux-team operator show
 ```
 

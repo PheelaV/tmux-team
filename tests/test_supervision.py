@@ -4,16 +4,19 @@ import subprocess
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, redirect_stdout
+from contextlib import closing, redirect_stderr, redirect_stdout
 from datetime import UTC, datetime, timedelta
 from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
+from uuid import uuid4
 
 from test_app_server_delivery import FakeAppServer
 from tmux_team import improvements, supervision
 from tmux_team.cli import main
 from tmux_team.config import load_config
+from tmux_team.dispatcher import bind_dispatcher, deliver_notice, dispatch_problems, retry_dispatches
+from tmux_team.relay import TeamEndpoint
 from tmux_team.service import TeamService
 from tmux_team.store import Store
 
@@ -139,7 +142,7 @@ class SupervisionTests(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=2) as pool:
             list(pool.map(race, range(2)))
         self.assertEqual(1, self.db.execute("select count(*) from supervision_contacts").fetchone()[0])
-        self.cli("orchestrator", "supervision", "close", self.task, "--evidence", "Outcome verified")
+        self.start("worker")
         self.assertFalse(supervision.open_episodes(self.db))
 
     def test_child_completion_keeps_parent_open(self):
@@ -229,6 +232,7 @@ class SupervisionTests(unittest.TestCase):
         self.assertIn(other, self.cli("operator", "supervision", "list"))
 
     def test_weekly_scan_replay_and_sampling(self):
+        healthy = self.task
         for _ in range(3):
             self.task = self.send("orchestrator", "worker")
             oid = self.start("worker")
@@ -237,8 +241,8 @@ class SupervisionTests(unittest.TestCase):
                 self.store.resume_obligation(
                     self.db, role="worker", obligation_id=oid, summary="Investigate", next_update_at=self.stamp(900)
                 )
-        healthy = self.send("orchestrator", "worker")
-        self.cli("operator", "supervision", "close", healthy, "--evidence", "Verified")
+        self.store.claim_next(self.db, "orchestrator", 60)
+        self.store.complete_message(self.db, "orchestrator", healthy, "done", "Verified")
         with self.db:
             improvements.weekly_scan(self.db, self.stamp(5), True)
         improvements.run_reviews(self.store, self.db, self.stamp(5))
@@ -252,6 +256,126 @@ class SupervisionTests(unittest.TestCase):
         self.assertEqual(
             1, self.db.execute("select count(*) from dispatch_notices where kind='improvement'").fetchone()[0]
         )
+
+    def test_reviewer_with_stale_config_preserves_published_binding(self):
+        self.config.write_text(self.config.read_text() + 'pane="%99"\nnotify_method="control-socket"\n')
+        fresh = Store(load_config(self.config))
+        with closing(fresh.connect()) as db:
+            fresh.sync_roles(db, fresh.config.roles.values())
+        with self.db:
+            supervision.incident(self.db, "cutoff", self.task, "receipt", self.stamp(0))
+        improvements.background_pass(self.store, self.stamp(1))
+        self.assertEqual(1, self.db.execute("SELECT count(*) FROM improvement_drafts").fetchone()[0])
+        row = self.store.get_role(self.db, "worker")
+        self.assertEqual(
+            (row["pane"], json.loads(row["capabilities_json"])["notify_method"]), ("%99", "control-socket")
+        )
+
+    def test_unanswered_checkpoint_and_original_reply_survive_reopen(self):
+        self.park(("orchestrator", "worker"))
+        with FakeAppServer() as server, patch("socket.create_connection", side_effect=server.create_connection):
+            thread = str(uuid4())
+            server.thread_metadata[thread] = {"status": {"type": "idle"}}
+            bind_dispatcher(self.db, (thread, server.endpoint))
+            self.tick(1)
+            self.tick(65)
+            question = self.db.execute("SELECT notice FROM unattended").fetchone()[0]
+            self.assertIn("queued", deliver_notice(self.db, question))
+            self.assertIn("--related-to " + self.task, server.queue_params["input"][0]["text"])
+            self.assertTrue(dispatch_problems(self.db))
+            for seconds in (130, 131):
+                with closing(self.store.connect()) as db:
+                    self.tick(seconds, db)
+                    retry_dispatches(db)
+            self.assertEqual(2, server.methods.count("thread/queue/add"))
+            answer = self.send("operator", "orchestrator", correlation_key=question)
+            self.assertEqual(self.task, supervision.task_for(self.db, answer))
+            self.assertEqual(
+                self.task, self.db.execute("SELECT related_to FROM messages WHERE id=?", (answer,)).fetchone()[0]
+            )
+            self.assertFalse(dispatch_problems(self.db))
+            self.tick(200)
+            self.assertEqual([], retry_dispatches(self.db))
+            self.assertEqual(1, self.db.execute("SELECT count(*) FROM supervised_tasks").fetchone()[0])
+
+    def test_relay_answer_cancels_an_unoffered_reminder_after_migration(self):
+        team = TeamEndpoint(self.store.config, os.urandom(32))
+        self.addCleanup(team.db.close)
+        question = self.store.record_milestone(
+            self.db, actor="orchestrator", summary="Choose a target", kind="decision", ref_id=self.task
+        )["dispatch_notice"]
+        self.assertEqual(question, team.handle({"action": "pull"})["id"])
+        team.handle({"action": "received", "id": question})
+        team.handle({"action": "queued", "id": question, "receipt": "launcher-queue"})
+        # Replay the migration with the metadata available in a v13 milestone.
+        with self.db:
+            self.db.execute("UPDATE dispatch_notices SET task=NULL,queued_at=NULL WHERE id=?", (question,))
+            self.db.execute("PRAGMA user_version=13")
+        with closing(self.store.connect()) as db:
+            self.tick(70, db)
+            self.assertEqual(
+                "relay_pending",
+                db.execute("SELECT state FROM dispatch_notices WHERE reminder_for=?", (question,)).fetchone()[0],
+            )
+        reply = team.handle({"action": "answer", "id": question, "text": "Use the tested target"})
+        self.assertEqual(self.task, supervision.task_for(self.db, reply))
+        self.assertIsNone(team.handle({"action": "pull"}))
+        self.assertEqual(
+            "superseded",
+            self.db.execute("SELECT state FROM dispatch_notices WHERE reminder_for=?", (question,)).fetchone()[0],
+        )
+
+    def test_closure_and_team_completion_require_settled_linked_work(self):
+        self.store.claim_next(self.db, "orchestrator", 60)
+        self.store.ack_message(self.db, "orchestrator", self.task)
+        child = self.send("orchestrator", "worker", related_to=self.task)
+        follow_up = self.start("worker")
+        other = self.send("operator", "orchestrator")
+
+        def record(kind, ref):
+            return self.store.record_milestone(
+                self.db, actor="orchestrator", summary="Evidence", scope="team", kind=kind, ref_id=ref
+            )
+
+        self.assertNotIn("dispatch_notice", record("result", child))
+        with self.assertRaisesRegex(ValueError, "closed outcome"):
+            record("completion", child)
+        # An older supervisor could mark this outcome closed with outstanding assignments.
+        with self.db:
+            self.db.execute("UPDATE supervised_tasks SET closed=? WHERE task=?", (self.stamp(0), self.task))
+        with self.assertRaisesRegex(ValueError, "linked inbox"):
+            record("completion", self.task)
+        with self.db:
+            self.db.execute("UPDATE supervised_tasks SET closed=NULL WHERE task=?", (self.task,))
+        self.store.complete_message(self.db, "orchestrator", self.task, "done", "Reviewed")
+        self.assertIn("inbox", supervision.closure_blocker(self.db, self.task))
+        with redirect_stderr(StringIO()) as err:
+            self.assertEqual(
+                2,
+                main(
+                    [
+                        "--config",
+                        str(self.config),
+                        "--actor",
+                        "orchestrator",
+                        "supervision",
+                        "close",
+                        self.task,
+                        "--evidence",
+                        "Early",
+                    ]
+                ),
+            )
+            self.assertIn("linked inbox", err.getvalue())
+        self.store.claim_next(self.db, "worker", 60)
+        self.store.complete_message(self.db, "worker", child, "done", "Checked")
+        self.assertIn("obligation", supervision.closure_blocker(self.db, self.task))
+        self.store.complete_obligation(
+            self.db, role="worker", obligation_id=follow_up, status="done", summary="Checked"
+        )
+        self.cli("orchestrator", "supervision", "close", self.task, "--evidence", "Verified")
+        self.assertIn("dispatch_notice", record("completion", self.task))
+        self.assertIsNone(self.db.execute("SELECT closed FROM supervised_tasks WHERE task=?", (other,)).fetchone()[0])
 
     def test_signed_decisions_are_bound_to_revision_team_and_verdict(self):
         self.cli(

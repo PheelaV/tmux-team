@@ -15,6 +15,10 @@ review_sampling = false
 
 ## Continue, wait or close
 
+Use the supervised assignment ID in a blocker or decision milestone's `--ref`. Once its launcher receipt is queued, `operator show` and the dashboard show that an answer is outstanding. In active mode, one reminder goes to the same launcher after one watchdog interval. Use the supplied reply command to keep the answer on the original outcome. An answer ends the reminder. The supervisor still owns the next action.
+
+Before closing an outcome, complete its linked inbox assignments, settle its obligations and obtain any required candidate acceptance. Root completion can close the outcome automatically when the accountable owner finishes last. Record child evidence as a `result`. For the final team completion milestone, pass the closed root ID in `--ref`.
+
 New operator tasks and assignments down the reporting line acquire a supervised task ID. Delegation from a single claimed or acknowledged supervised assignment inherits its root. Use the explicit parent ID when working on several outcomes. A worker records its own acceptance of a checkpointed action.
 
 ```bash

@@ -141,6 +141,23 @@ def reconcile(db, task, now, reason):
     db.execute("""INSERT OR IGNORE INTO unattended(task,opened,reason) VALUES(?,?,?)""", (task, now, reason))
 
 
+def closure_blocker(db, task):
+    if db.execute(
+        """SELECT 1 FROM messages m JOIN review_requests r ON r.task_id=m.id WHERE m.supervised_task=?
+           AND coalesce((SELECT verdict FROM submissions WHERE task_id=m.id ORDER BY id DESC LIMIT 1),'')!='accept'
+           LIMIT 1""",
+        (task,),
+    ).fetchone():
+        return "task still requires an accepted review"
+    if db.execute("SELECT 1 FROM messages WHERE supervised_task=? AND state!='completed' LIMIT 1", (task,)).fetchone():
+        return "finish the linked inbox assignments before closing the outcome"
+    if db.execute(
+        "SELECT 1 FROM obligations WHERE supervised_task=? AND status IN ('active','paused','blocked') LIMIT 1", (task,)
+    ).fetchone():
+        return "settle the linked obligations before closing the outcome"
+    return None
+
+
 def on_transition(db, event, ref, actor, payload, now):
     if event == "role.state_changed":
         tasks = db.execute(
@@ -179,16 +196,14 @@ def on_transition(db, event, ref, actor, payload, now):
             and ref == row[0]
             and payload.get("status") == "done"
             and payload.get("summary")
+            and not closure_blocker(db, ref)
         ):
             db.execute(
-                """UPDATE supervised_tasks SET closed=?,evidence=? WHERE task=? AND owner=?
-               AND NOT EXISTS (SELECT 1 FROM messages WHERE supervised_task=? AND state!='completed')
-               AND NOT EXISTS (SELECT 1 FROM obligations WHERE supervised_task=? AND status IN ('active','paused','blocked'))""",
+                """UPDATE supervised_tasks SET closed=?,evidence=? WHERE task=?
+                   AND owner=(SELECT recipient FROM messages WHERE id=?)""",
                 (
                     now,
                     payload["summary"],
-                    ref,
-                    db.execute("SELECT recipient FROM messages WHERE id=?", (ref,)).fetchone()[0],
                     ref,
                     ref,
                 ),
@@ -242,12 +257,16 @@ def notice(db, config, kind, summary, body, ref, now):
 
 
 def run_supervision(service, db, interval, method, now):
+    from .dispatcher import cancel_settled_reminders, remind_unanswered
     from .store import message_transaction
 
     config = service.store.config
     with message_transaction(db):
         for t in db.execute("SELECT task FROM supervised_tasks WHERE closed IS NULL AND engaged=1").fetchall():
             reconcile(db, t[0], now, "Action checkpoint or external review is due")
+        if config.supervision == "active":
+            cancel_settled_reminders(db)
+            remind_unanswered(db, now, interval)
     if config.supervision != "active":
         return
     from .extensions.runner import HookError

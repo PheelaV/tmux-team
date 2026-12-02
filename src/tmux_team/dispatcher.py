@@ -9,6 +9,7 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 from .app_server import AppServerClient, AppServerError, AppServerInvalidRequest
+from .supervision import closure_blocker
 
 
 def dispatcher_target(thread: str, endpoint: str | None = None) -> tuple[str, str]:
@@ -41,6 +42,17 @@ def record_dispatch_notice(conn, config, milestone) -> str | None:
     ):
         return None
     target = conn.execute("SELECT thread, endpoint FROM dispatcher").fetchone()
+    outcome = conn.execute(
+        "SELECT t.task,t.closed FROM messages m JOIN supervised_tasks t ON t.task=m.supervised_task WHERE m.id=?",
+        (milestone["ref_id"],),
+    ).fetchone()
+    if outcome and kind in ("complete", "completion"):
+        if not outcome["closed"] or milestone["ref_id"] != outcome["task"]:
+            raise ValueError(
+                "use a result milestone for intermediate work; final completion requires the closed outcome ID"
+            )
+        if reason := closure_blocker(conn, outcome["task"]):
+            raise ValueError(reason)
     notice_id = str(uuid4())
     text = f"tmux-team {kind} [{notice_id}] from {config.project_root or config.name}\n{milestone['summary'][:1000]}\n"
     if milestone["body"]:
@@ -64,12 +76,13 @@ def record_dispatch_notice(conn, config, milestone) -> str | None:
                 "orchestrator",
                 "--correlation-key",
                 notice_id,
+                *(["--related-to", outcome["task"]] if outcome else []),
             ]
         )
         text += f" After the operator answers, relay their decision using {reply} with --summary and --body."
     conn.execute(
-        """INSERT INTO dispatch_notices(id, created_at, thread, endpoint, text, kind, state)
-           VALUES (?, ?, ?, ?, ?, ?, ?)""",
+        """INSERT INTO dispatch_notices(id, created_at, thread, endpoint, text, kind, state, task)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             notice_id,
             milestone["created_at"],
@@ -77,6 +90,7 @@ def record_dispatch_notice(conn, config, milestone) -> str | None:
             text,
             kind,
             "relay_pending" if via_relay else "pending" if target else "unbound",
+            outcome["task"] if outcome else None,
         ),
     )
     return notice_id
@@ -87,6 +101,8 @@ def dispatch_status(conn, notice_id):
     if row is None:
         raise ValueError(f"unknown dispatcher notice {notice_id}")
     detail = row["receipt"] or row["error"] or ""
+    if conn.execute("SELECT 1 FROM unanswered_dispatches WHERE id=?", (notice_id,)).fetchone():
+        detail += f" awaiting operator answer for {row['task']}"
     return f"dispatcher: {row['state']} notice={notice_id} {detail}".rstrip()
 
 
@@ -95,9 +111,40 @@ def dispatch_problems(conn):
         f"Dispatcher handoffs: {row['count']} {row['state']} (see operator show)"
         for row in conn.execute(
             """SELECT state, COUNT(*) AS count FROM dispatch_notices
-               WHERE state IN ('pending','uncertain','unbound','relay_pending','relay_received') GROUP BY state"""
+               WHERE state IN ('pending','uncertain','unbound','relay_pending','relay_received') GROUP BY state
+               UNION ALL SELECT 'awaiting an operator answer',COUNT(*) FROM unanswered_dispatches HAVING COUNT(*)>0"""
         )
     ]
+
+
+def remind_unanswered(conn, now, interval):
+    """Queue one checkpoint reminder for a delivered question while its outcome still needs an answer."""
+    for row in conn.execute(
+        """SELECT id,thread,endpoint,text,task FROM unanswered_dispatches q
+           WHERE unixepoch(coalesce(queued_at,created_at))+? <= unixepoch(?)
+           AND NOT EXISTS (SELECT 1 FROM dispatch_notices r WHERE r.reminder_for=q.id)""",
+        (interval, now),
+    ).fetchall():
+        conn.execute(
+            """INSERT INTO dispatch_notices(id,created_at,thread,endpoint,text,kind,state,task,reminder_for)
+               VALUES(?,?,?,?,?,'reminder',?,?,?)""",
+            (
+                str(uuid4()),
+                now,
+                row["thread"],
+                row["endpoint"],
+                "Still awaiting your answer.\n" + row["text"],
+                "relay_pending" if row["endpoint"] == "relay" else "pending",
+                row["task"],
+                row["id"],
+            ),
+        )
+
+
+def cancel_settled_reminders(conn):
+    conn.execute("""UPDATE dispatch_notices SET state='superseded' WHERE reminder_for IS NOT NULL
+        AND (state='pending' OR (state='relay_pending' AND relay_offered=0))
+        AND NOT EXISTS (SELECT 1 FROM unanswered_dispatches WHERE id=dispatch_notices.reminder_for)""")
 
 
 def deliver_notice(conn: sqlite3.Connection, notice_id: str) -> str:
@@ -129,6 +176,8 @@ def deliver_notice(conn: sqlite3.Connection, notice_id: str) -> str:
                     return dispatch_status(conn, notice_id)
             else:
                 with conn:
+                    if row["reminder_for"]:
+                        cancel_settled_reminders(conn)
                     claimed = conn.execute(
                         "UPDATE dispatch_notices SET state='uncertain', error=NULL WHERE id=? AND state='pending'",
                         (notice_id,),
@@ -150,7 +199,8 @@ def deliver_notice(conn: sqlite3.Connection, notice_id: str) -> str:
                     return dispatch_status(conn, notice_id)
             with conn:
                 conn.execute(
-                    "UPDATE dispatch_notices SET state='queued', receipt=?, error=NULL WHERE id=? AND state='uncertain'",
+                    """UPDATE dispatch_notices SET state='queued', receipt=?, queued_at=strftime('%Y-%m-%dT%H:%M:%S+00:00','now'),
+                       error=NULL WHERE id=? AND state='uncertain'""",
                     (receipt, notice_id),
                 )
     except (OSError, AppServerError, ValueError, KeyError) as exc:

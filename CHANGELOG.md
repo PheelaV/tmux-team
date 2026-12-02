@@ -4,6 +4,11 @@ All notable user-visible changes should be recorded here. Keep migration notes c
 
 ## Unreleased
 
+- Ordinary sleep preserves unrelated processes in mixed tmux windows. A surviving window gets a preserved name so resume can restore the team layout.
+- Background database opens preserve current role bindings. Bootstrap, resume and rebind publish them. After hand-editing a role's pane or runtime settings in TOML, use `role resume ROLE` when ready to activate those settings.
+- A committed send returns its inbox ID and proceeds with its wake when a local file export fails. Export failures appear in the log. A new urgent finding can now wake the owner while an earlier watchdog warning remains open.
+- Schema 14 links supervised launcher questions and their answers. Active supervision sends one checkpoint reminder for an unanswered queued question. Finish linked assignments, obligations and required reviews before final closeout. Upgrade the CLI and long-running delivery processes together when adopting this schema. [Operating details](docs/task-supervision.md)
+
 - Added observation-first task supervision, deduplicated owner escalation, and private incident and weekly improvement proposals with signed revision approval. Existing teams can enroll individual tasks. [Operation and research credits](docs/task-supervision.md)
 
 - Paired team handoffs can now reach the local operator's native Codex thread through a Unix socket or Dumbpipe. Answers submitted from that thread return to the orchestrator inbox with a durable receipt. [Launcher relay](docs/launcher-relay.md)
