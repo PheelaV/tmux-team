@@ -3960,8 +3960,8 @@ exit 0
         self.assertIn("roles: 2", out)
         self.assertIn("roles: target=tt:tt-agents", out)
         self.assertIn("app-server: target=tt:tt-app-server", out)
-        self.assertIn("tmux kill-window -t tt:tt-agents", out)
-        self.assertIn("tmux kill-window -t tt:tt-app-server", out)
+        self.assertIn("tmux kill-pane -t tt:tt-agents.0", out)
+        self.assertNotIn("tmux kill-window", out)
         self.assertFalse((self.root / "runtime" / "sleeps" / "latest.toml").exists())
 
     def test_sleep_dry_run_plans_exact_acp_resume_snapshot(self) -> None:
@@ -3994,7 +3994,7 @@ acp_resume_supported = true
         self.assertEqual(code, 0, err)
         self.assertIn("snapshot: (dry-run)", out)
         self.assertIn("roles: 1", out)
-        self.assertIn("tmux kill-window -t tt:tt-agents", out)
+        self.assertIn("tmux kill-pane -t tt:tt-agents.0", out)
         self.assertFalse((self.root / "acp-runtime" / "sleeps" / "latest.toml").exists())
 
     def test_sleep_snapshots_and_tears_down_managed_windows(self) -> None:
@@ -4026,10 +4026,10 @@ acp_resume_supported = true
         self.assertIn("watchdogs: 1", out)
         self.assertIn("paused_roles: yes", out)
         log = log_path.read_text(encoding="utf-8")
-        self.assertIn("kill-window -t @2", log)
-        self.assertIn("kill-window -t @3", log)
-        self.assertIn("kill-window -t @4", log)
-        self.assertNotIn("kill-window -t @1", log)
+        for pane in ("%10", "%11", "%12"):
+            self.assertIn(f"kill-pane -t {pane}", log)
+        self.assertNotIn("kill-pane -t %9", log)
+        self.assertNotIn("kill-window", log)
 
         latest = self.root / "runtime" / "sleeps" / "latest.toml"
         snapshot = tomllib.loads(latest.read_text(encoding="utf-8"))
@@ -4488,7 +4488,15 @@ if [ "$1" = "list-windows" ]; then
   printf '@1\\ttt-control\\n@2\\ttt-app-server\\n@3\\ttt-agents\\n@4\\ttt-watchdogs\\n'
   exit 0
 fi
-if [ "$1" = "kill-window" ]; then
+if [ "$1" = "list-panes" ]; then
+  case "$3" in
+    @2) printf '%%9\\tbash\\n' ;;
+    @3) printf '%%10\\tbash\\n%%11\\tbash\\n' ;;
+    @4) printf '%%12\\tbash\\n' ;;
+  esac
+  exit 0
+fi
+if [ "$1" = "kill-pane" ]; then
   exit 0
 fi
 exit 0

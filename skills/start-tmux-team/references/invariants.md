@@ -15,6 +15,7 @@ The launching Codex thread receives external decisions and final handoffs. The t
 - Do not route `tmux-team send` work to `tt-control` unless the operator explicitly adds it as a role.
 - Record operator recovery metadata in `[operator]` when available. `operator.pane` and `operator.codex_thread_id` help recovery, but they do not make the control pane a managed role.
 - Route worker evidence through its supervisor. The orchestrator or operator records a blocker or decision milestone when outside input is needed and a team completion milestone for the final outcome. A queue receipt and a human decision are distinct events.
+- Link a blocker and its answer to the supervised assignment. An unanswered queued handoff gets one checkpoint reminder in active mode. Final team completion for supervised work references the closed root after all its assignments, obligations and required reviews are settled.
 - Submit inbox corrections with current permissions. When the wake is denied after enqueue, retain the message ID and let the team-wide delivery watchdog retry the socket transport.
 - Resolve the supported local ACP adapters: Cursor `agent acp`, Codex `codex-acp`, and Claude Code `claude-agent-acp`.
   Keep provider credentials and global permissions external.
@@ -243,7 +244,7 @@ Autonomous role-to-role messaging requires role panes that can run the `tmux-tea
 
 ## Sleep
 
-Use `tmux-team sleep` to snapshot role state, pane targets, app-server bindings, running watchdog runners, operator mapping metadata, and configured Codex launch settings before tearing down managed role, app-server, and watchdog windows. Sleep must leave `tt-control` alive by default and pauses active/draining roles unless explicitly told not to.
+Use `tmux-team sleep` to snapshot role state, pane targets, app-server bindings, running watchdog runners, operator mapping metadata, and configured Codex launch settings before closing managed panes. Ordinary sleep preserves unrelated panes in mixed windows, keeps `tt-control` alive and pauses active/draining roles.
 
 Use `tmux-team resume` to restore a team from its snapshot or durable runtime state. Native Codex resumes the saved
 thread with its permissions and replays compatible model, effort, profile, and config settings. Confirm the thread

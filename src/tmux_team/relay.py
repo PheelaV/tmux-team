@@ -11,7 +11,7 @@ from pathlib import Path
 from uuid import UUID
 
 from tmux_team.config import TeamConfig
-from tmux_team.dispatcher import bind_dispatcher
+from tmux_team.dispatcher import bind_dispatcher, cancel_settled_reminders
 from tmux_team.extensions.runner import HookError
 from tmux_team.service import Outgoing, TeamService
 from tmux_team.store import Store, message_transaction
@@ -74,10 +74,11 @@ class TeamEndpoint:
         action = request["action"]
         if action == "pull":
             with self.db:
+                cancel_settled_reminders(self.db)
                 row = self.db.execute(
                     """UPDATE dispatch_notices SET relay_offered=1 WHERE id=(
                         SELECT id FROM dispatch_notices WHERE state='relay_pending' AND thread=?
-                        ORDER BY rowid LIMIT 1) RETURNING id,text,kind""",
+                        ORDER BY rowid LIMIT 1) RETURNING id,text,kind,reminder_for""",
                     (self.pair,),
                 ).fetchone()
             return dict(row) if row else None
@@ -105,7 +106,8 @@ class TeamEndpoint:
                 if not isinstance(request.get("receipt"), str) or not 0 < len(request["receipt"]) <= 256:
                     raise ValueError("invalid native receipt")
                 self.db.execute(
-                    "UPDATE dispatch_notices SET state='queued',receipt=? WHERE id=? AND state='relay_received'",
+                    """UPDATE dispatch_notices SET state='queued',receipt=?,queued_at=strftime('%Y-%m-%dT%H:%M:%S+00:00','now')
+                       WHERE id=? AND state='relay_received'""",
                     (request["receipt"], notice),
                 )
                 return notice

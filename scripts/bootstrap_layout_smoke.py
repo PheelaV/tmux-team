@@ -63,8 +63,25 @@ def main() -> int:
             verify_one_based_tmux(tmux_bin)
         verify_layout(tmux_bin, session, config_path, result.role_panes)
         verify_scratchpads(config_path)
+        sibling = None
+        if not args.one_based_tmux:
+            sibling = run(
+                [
+                    tmux_bin,
+                    "split-window",
+                    "-d",
+                    "-l",
+                    "2",
+                    "-t",
+                    next(iter(result.role_panes.values())),
+                    "-P",
+                    "-F",
+                    "#{pane_id}",
+                    "sleep 120",
+                ]
+            ).stdout.strip()
         run_sleep(tmux_bin, config_path, session)
-        verify_sleep(tmux_bin, session, config_path)
+        verify_sleep(tmux_bin, session, config_path, sibling)
         # Cover warm reuse on the normal server and full recovery on the isolated server.
         previous = list_panes(tmux_bin, session, bootstrap_mod.DEFAULT_CONTROL_WINDOW)
         if args.one_based_tmux:
@@ -77,6 +94,12 @@ def main() -> int:
         ):
             resume_team(store.config, store, conn, tmux_bin=tmux_bin, codex_bin=str(fake_codex), reactivate_roles=False)
         restored = list_panes(tmux_bin, session, bootstrap_mod.DEFAULT_CONTROL_WINDOW)
+        if (
+            sibling
+            and run([tmux_bin, "display-message", "-p", "-t", sibling, "#{pane_id}:#{pane_dead}"]).stdout.strip()
+            != f"{sibling}:0"
+        ):
+            raise SmokeError("unmanaged pane did not survive sleep and resume")
         if len(restored) != 2 or (not args.one_based_tmux and restored != previous):
             raise SmokeError(f"unexpected control panes after resume: {restored}")
         operator = load_config(config_path).operator.pane
@@ -304,10 +327,16 @@ def run_sleep(tmux_bin: str, config_path: Path, session: str) -> None:
         raise SmokeError(f"sleep output did not report a snapshot:\n{result.stdout}")
 
 
-def verify_sleep(tmux_bin: str, session: str, config_path: Path) -> None:
+def verify_sleep(tmux_bin: str, session: str, config_path: Path, sibling: str | None) -> None:
     windows = list_windows(tmux_bin, session)
-    if windows != [bootstrap_mod.DEFAULT_CONTROL_WINDOW]:
-        raise SmokeError(f"expected only {bootstrap_mod.DEFAULT_CONTROL_WINDOW} after sleep, got {windows}")
+    expected = [bootstrap_mod.DEFAULT_CONTROL_WINDOW]
+    if sibling:
+        preserved = run([tmux_bin, "display-message", "-p", "-t", sibling, "#{window_name}"]).stdout.strip()
+        if not preserved.startswith("tt-agents-preserved-"):
+            raise SmokeError("sleep did not preserve the unrelated shell")
+        expected.append(preserved)
+    if sorted(windows) != sorted(expected):
+        raise SmokeError(f"expected {expected} after sleep, got {windows}")
 
     latest = config_path.parent / "runtime" / "sleeps" / "latest.toml"
     if not latest.exists():

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -148,6 +149,12 @@ def sleep_team(
         dry_run=dry_run,
         force=force,
         include_app_server=agent_runtime == "codex",
+        config_path=config.config_path,
+        endpoints={
+            binding[0]
+            for name in config.roles
+            if (binding := store.resolve_role_app_server(conn, name, store.get_role(conn, name)))
+        },
     )
     commands = teardown_commands(tmux_bin, resolved_session, managed_windows, kill_session=kill_session)
     acp_sleep_metadata: dict[str, dict[str, Any]] = {}
@@ -1509,7 +1516,7 @@ def inspect_role_targets(config: TeamConfig, tmux_bin: str, *, dry_run: bool) ->
     targets: dict[str, TmuxTarget] = {}
     for role_name, role in config.roles.items():
         pane = role.pane or ""
-        if pane and not dry_run:
+        if pane and (not dry_run or shutil.which(tmux_bin)):
             target = inspect_tmux_target(tmux_bin, pane)
         else:
             target = infer_tmux_target(pane)
@@ -1529,7 +1536,7 @@ def inspect_watchdog_targets(
         if row["state"] not in ("running", "paused"):
             continue
         pane = row["pane"] or ""
-        if pane and not dry_run:
+        if pane and (not dry_run or shutil.which(tmux_bin)):
             target = inspect_tmux_target(tmux_bin, pane)
         else:
             target = infer_tmux_target(pane)
@@ -1635,6 +1642,8 @@ def managed_window_targets(
     dry_run: bool,
     force: bool,
     include_app_server: bool = True,
+    config_path: Path | None = None,
+    endpoints: set[str],
 ) -> list[dict[str, Any]]:
     windows: dict[str, dict[str, Any]] = {}
     for role, target in role_targets.items():
@@ -1657,6 +1666,8 @@ def managed_window_targets(
             },
         )
         entry.setdefault("roles", []).append(role)
+        if target.live or dry_run:
+            entry.setdefault("panes", []).append(target.pane_id or target.target)
 
     for name, target in watchdog_targets.items():
         key, value = target_window_key(target, session)
@@ -1678,6 +1689,8 @@ def managed_window_targets(
             },
         )
         entry.setdefault("watchdogs", []).append(name)
+        if target.live or dry_run:
+            entry.setdefault("panes", []).append(target.pane_id or target.target)
 
     app_server = app_server_window_target(tmux_bin, session, dry_run=dry_run) if include_app_server else None
     if app_server is not None:
@@ -1694,7 +1707,48 @@ def managed_window_targets(
             },
         )
 
+    for window in windows.values():
+        owned = set(window.get("panes", ()))
+        if window["window_id"]:
+            panes = subprocess_run_lifecycle(
+                [tmux_bin, "list-panes", "-t", window["window_id"], "-F", "#{pane_id}\t#{pane_start_command}"]
+            )
+            live = set()
+            for line in panes.stdout.splitlines():
+                pane, _, launch = line.partition("\t")
+                if not re.fullmatch(r"%\d+", pane):
+                    raise LifecycleError(f"invalid tmux pane inventory for {window['target']}")
+                live.add(pane)
+                if is_team_infrastructure(launch, config_path, endpoints, window["window_name"]):
+                    owned.add(pane)
+            owned &= live
+            window["mixed"] = bool(owned and live - owned)
+        window["panes"] = sorted(owned)
     return sorted(windows.values(), key=lambda item: (item["kind"], item["target"]))
+
+
+def is_team_infrastructure(launch: str, config_path: Path | None, endpoints: set[str], window: str) -> bool:
+    # tmux quotes the single shell-command argument and renders embedded newlines as backslash-n.
+    try:
+        outer = shlex.split(launch)
+        if len(outer) != 1:
+            return False
+        argv = shlex.split(outer[0])
+        if argv[1:5] == ["-I", "-m", "tmux_team.codex_monitor", str(config_path)]:
+            return len(argv) > 5 and argv[5] in endpoints
+        if window != APP_SERVER_WINDOW or len(argv) != 3 or argv[:2] not in (["bash", "-lc"], ["sh", "-lc"]):
+            return False
+        command, separator, trailer = argv[2].partition(r"\nstatus=$?")
+        server = shlex.split(command)
+        return bool(
+            separator
+            and "[tmux-team] tt-app-server exited" in trailer
+            and len(server) >= 4
+            and server[-3:-1] == ["app-server", "--listen"]
+            and server[-1] in endpoints
+        )
+    except ValueError:
+        return False
 
 
 def target_window_key(target: TmuxTarget, session: str | None) -> tuple[str | None, str | None]:
@@ -1709,7 +1763,7 @@ def target_window_key(target: TmuxTarget, session: str | None) -> tuple[str | No
 def app_server_window_target(tmux_bin: str, session: str | None, *, dry_run: bool) -> tuple[str, str] | None:
     if not session:
         return None
-    if dry_run:
+    if dry_run and not shutil.which(tmux_bin):
         value = f"{session}:{APP_SERVER_WINDOW}"
         return f"name:{value}", value
 
@@ -1721,7 +1775,7 @@ def app_server_window_target(tmux_bin: str, session: str | None, *, dry_run: boo
         check=False,
     )
     if result.returncode != 0:
-        return None
+        return (f"name:{session}:{APP_SERVER_WINDOW}", f"{session}:{APP_SERVER_WINDOW}") if dry_run else None
     for line in result.stdout.splitlines():
         parts = line.split("\t", 1)
         if len(parts) == 2 and parts[1] == APP_SERVER_WINDOW:
@@ -1740,7 +1794,14 @@ def teardown_commands(
         if not session:
             raise LifecycleError("--kill-session requires a tmux session")
         return [[tmux_bin, "kill-session", "-t", session]]
-    return [[tmux_bin, "kill-window", "-t", str(window["target"])] for window in managed_windows]
+    commands = []
+    for window in managed_windows:
+        if window.get("mixed") and window["window_name"] != CONTROL_PLANE_WINDOW:
+            # Free the original layout name for resume. The surviving panes keep their IDs and processes.
+            name = f"{window['window_name']}-preserved-{window['window_id'][1:]}"
+            commands.append([tmux_bin, "rename-window", "-t", window["target"], name])
+        commands.extend([tmux_bin, "kill-pane", "-t", pane] for pane in window["panes"])
+    return commands
 
 
 def build_sleep_snapshot(

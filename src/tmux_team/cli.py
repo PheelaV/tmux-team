@@ -1600,7 +1600,8 @@ def cmd_operator(args: argparse.Namespace, config, conn) -> int:
             print(f"dispatcher: thread={target['thread']} endpoint={target['endpoint']}")
         for row in conn.execute(
             """SELECT id FROM dispatch_notices
-               ORDER BY (state IN ('uncertain','pending','unbound','relay_pending','relay_received')) DESC, rowid DESC LIMIT 20"""
+               ORDER BY (state IN ('uncertain','pending','unbound','relay_pending','relay_received')
+                         OR id IN (SELECT id FROM unanswered_dispatches)) DESC, rowid DESC LIMIT 20"""
         ):
             print(dispatch_status(conn, row["id"]))
         return 0
@@ -2187,6 +2188,8 @@ def cmd_role(args: argparse.Namespace, store: Store, conn) -> int:
     state = state_by_command.get(args.role_command)
     if state not in ROLE_STATES:
         return 2
+    if args.role_command == "resume" and args.role in store.config.roles:
+        store.sync_roles(conn, (store.config.roles[args.role],))
     store.set_role_state(conn, args.role, state, actor=args.actor or "operator")
     print(f"{args.role} state={state}")
     return 0
@@ -2558,15 +2561,29 @@ def deliver_watchdog_pressure(
     prepared = service.prepare_message(conn, outgoing, sender, linked=True)
     with message_transaction(conn) as exports:
         duplicates = service.store.find_duplicate_messages(
-            conn, recipient=recipient, summary="", correlation_key=correlation_key
+            conn, recipient=recipient, summary="", correlation_key=correlation_key, limit=-1
         )
-        if duplicates:
+        active_ids = {row["id"] for row in duplicates}
+        urgent = {(f["kind"], f["ref"]) for f in findings if f["severity"] == "urgent" and f["ref"] not in active_ids}
+        if not duplicates:
+            conn.execute("DELETE FROM watchdog_urgent_findings WHERE pressure_group=?", (correlation_key,))
+        recorded = {
+            tuple(row)
+            for row in conn.execute(
+                "SELECT kind,ref FROM watchdog_urgent_findings WHERE pressure_group=?", (correlation_key,)
+            )
+        }
+        if duplicates and not (urgent - recorded):
             duplicate = duplicates[0]
             return (
                 f"pressure_skipped: active message {duplicate['id']} state={duplicate['state']} "
                 f"to={recipient} correlation_key={correlation_key}"
             )
         pending = service.persist_message(conn, prepared, exports)
+        conn.executemany(
+            "INSERT OR IGNORE INTO watchdog_urgent_findings VALUES(?,?,?)",
+            ((correlation_key, kind, ref) for kind, ref in urgent - recorded),
+        )
     result = service.finish_send(conn, pending, sender, allow_inactive=False)
     line = (
         f"pressure: {result.message.id} state={result.message.state} "
@@ -3197,6 +3214,8 @@ def cmd_codex(args: argparse.Namespace, store: Store, service: TeamService, conn
         return 0
 
     if args.codex_command == "bind":
+        if args.role in store.config.roles:
+            store.sync_roles(conn, (store.config.roles[args.role],))
         store.bind_role_app_server(conn, args.role, args.endpoint, args.thread_id)
         print(f"{args.role} app-server endpoint={args.endpoint} thread_id={args.thread_id}")
         return 0

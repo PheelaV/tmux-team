@@ -239,6 +239,8 @@ Before parking with a promised follow-up, look up the owner's obligations. Recor
 
 Carry parent message IDs with `send --related-to` and `obligation start --task MESSAGE --next-update-in DURATION`. Keep an investigator on safe next steps during a hold. The accountable supervisor records a genuine external dependency with `supervision wait` and closes the outcome with evidence. Use result milestones for intermediate work. Private improvement drafts are advisory and require the operator's signed decision on the exact revision.
 
+Reference the supervised assignment in a decision or blocker milestone. Return the operator's answer with the supplied command. Finish the linked assignments, obligations and required reviews before closing the outcome, then use the closed root ID as the final completion milestone's reference.
+
 Use `tmux-team sleep` to snapshot bindings, watchdogs, and launch settings. Use `tmux-team resume` to verify and
 restore saved sessions before reactivating roles. Codex restores the saved thread's permissions.
 

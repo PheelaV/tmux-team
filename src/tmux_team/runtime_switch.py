@@ -321,7 +321,7 @@ def _persist_runtime_options(
     update_role_capabilities(config_path, role, _option_capabilities(options))
     updated_config = load_config(config_path, store.runtime_dir)
     store.config = updated_config
-    store.sync_roles(conn, updated_config.roles.values())
+    store.sync_roles(conn, (updated_config.roles[role],))
 
 
 def _require_session_id(
@@ -631,7 +631,7 @@ def switch_runtime(
             },
         )
         store.config = load_config(store.config.config_path, store.runtime_dir)
-        store.sync_roles(conn, store.config.roles.values())
+        store.sync_roles(conn, (store.config.roles[role],))
 
     prompt = recovery_prompt(store.config, role, handoff_path)
     send_control_request(

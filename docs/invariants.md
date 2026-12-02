@@ -343,7 +343,7 @@ If a role pane target changes, config must change with it.
 
 - It snapshots role state, pane targets, tmux session/window/pane IDs, runtime-specific session bindings, running watchdog runners, operator mapping metadata, and configured launch settings before teardown.
 - It writes the snapshot as TOML under `.tmux-team/runtime/sleeps/`.
-- It tears down managed role, app-server, and watchdog windows by default and leaves `tt-control` alive.
+- Ordinary sleep closes individual managed panes. In mixed windows, unrelated panes keep their IDs and processes. Sleep frees the original window name for resume and keeps the control window alive.
 - It marks active/draining roles paused by default so stale bindings do not keep accepting work.
 - Native resume launches `codex resume <saved-session>`, verifies the saved thread loaded, then rebinds and wakes
   roles when reactivation is enabled.

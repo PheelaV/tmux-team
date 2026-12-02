@@ -142,12 +142,8 @@ def supervision_command(store, db, args, actor):
                 (task,),
             )
         if args.action == "close":
-            if db.execute(
-                """SELECT 1 FROM messages m JOIN review_requests r ON r.task_id=m.id WHERE m.supervised_task=?
-               AND coalesce((SELECT verdict FROM submissions WHERE task_id=m.id ORDER BY id DESC LIMIT 1),'')!='accept'""",
-                (task,),
-            ).fetchone():
-                raise ValueError("task still requires an accepted review")
+            if reason := supervision.closure_blocker(db, task):
+                raise ValueError(reason)
             db.execute("UPDATE supervised_tasks SET closed=?,evidence=? WHERE task=?", (now, args.evidence, task))
         if args.action in ("deadline", "receipt") and not args.reference.strip():
             raise ValueError("deadline reference must identify an exact outcome")

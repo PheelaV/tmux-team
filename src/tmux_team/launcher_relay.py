@@ -73,8 +73,9 @@ class NativeLauncher(LauncherEndpoint):
         notice = str(UUID(item["id"]))
         self.db.execute("DELETE FROM relay_reported WHERE id=?", (notice,))
         text = item["text"]
-        if item["kind"] in ("blocker", "decision"):
-            command = shlex.join(["tmux-team", "relay", "answer", "--state", str(self.directory), notice])
+        if item["kind"] in ("blocker", "decision", "reminder"):
+            question = str(UUID(item["reminder_for"])) if item.get("reminder_for") else notice
+            command = shlex.join(["tmux-team", "relay", "answer", "--state", str(self.directory), question])
             text += f" After the operator decides, send their answer through {command} --body 'their answer'."
         self.db.execute(
             """INSERT OR IGNORE INTO dispatch_notices(id, created_at, thread, endpoint, text, kind, state)
