@@ -10,9 +10,11 @@ import time
 import uuid
 from contextlib import closing, suppress
 from pathlib import Path
+from threading import Thread
 
 from .app_server import AppServerClient, AppServerError
 from .config import load_config
+from .native_delivery import run_delivery
 from .policy import supervisor
 from .service import TeamService
 from .store import Store, message_transaction
@@ -294,9 +296,14 @@ class PermissionMonitor:
 
 def listen(config_path: Path, endpoint: str, threads: dict[str, str], observe_only=()) -> None:
     store = Store(load_config(config_path))
-    with closing(store.connect()) as conn:
-        conn.commit()
-        PermissionMonitor(store, conn, threads, observe_only).listen(endpoint)
+
+    def listen_permissions():
+        with closing(store.connect(initialize_roles=False)) as conn:
+            PermissionMonitor(store, conn, threads, observe_only).listen(endpoint)
+
+    if threads:
+        Thread(target=listen_permissions, name="codex-permissions", daemon=True).start()
+    run_delivery(store)
 
 
 if __name__ == "__main__":

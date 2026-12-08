@@ -4,6 +4,8 @@ All notable user-visible changes should be recorded here. Keep migration notes c
 
 ## Unreleased
 
+- Native role-to-role delivery runs in the Codex control-plane process with watchdog supervision off. A missed pickup or persistent delivery failure returns to the sender with the original message ID. Recovered attempts move to dashboard history. Schema 15 requires upgrading the CLI and long-running processes together. For an existing native team, sleep with the current installation and resume with the upgrade at a planned handoff.
+
 - Ordinary sleep preserves unrelated processes in mixed tmux windows. A surviving window gets a preserved name so resume can restore the team layout.
 - Background database opens preserve current role bindings. Bootstrap, resume and rebind publish them. After hand-editing a role's pane or runtime settings in TOML, use `role resume ROLE` when ready to activate those settings.
 - A committed send returns its inbox ID and proceeds with its wake when a local file export fails. Export failures appear in the log. A new urgent finding can now wake the owner while an earlier watchdog warning remains open.

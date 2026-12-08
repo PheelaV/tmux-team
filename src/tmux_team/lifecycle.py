@@ -56,6 +56,7 @@ from .config import (
     write_resumed_config,
 )
 from .display import format_seconds_duration
+from .native_delivery import heartbeat
 from .runtime_switch import RuntimeSwitchError, acp_option_capabilities, prepare_runtime_handoff, recovery_prompt
 from .store import Store, utc_now
 from .watchdog_runner import (
@@ -354,7 +355,7 @@ def resume_team(
     watchdogs_data = snapshot_watchdog_runners(snapshot)
     if start_dashboard:
         commands.append(dashboard_split_command(tmux_bin, f"{session}:{control_window}", root, config.config_path))
-    if managed or start_dashboard:
+    if len(roles) > 1 or managed or start_dashboard:
         commands.append(
             permission_monitor_command(
                 tmux_bin,
@@ -473,7 +474,8 @@ def resume_team(
     conn.commit()
     if start_dashboard:
         ensure_dashboard_pane(tmux_bin, control, root, config.config_path)
-    if managed or start_dashboard:
+    if len(roles) > 1 or managed or start_dashboard:
+        heartbeat(conn)
         subprocess_run_lifecycle(
             permission_monitor_command(
                 tmux_bin,

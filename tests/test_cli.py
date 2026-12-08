@@ -3577,7 +3577,7 @@ can_notify = ["orchestrator"]
         for roles, flags, expected in (
             ("orchestrator,worker", ("--agent-runtime", "acp"), "control-socket"),
             ("orchestrator", (), None),
-            ("orchestrator,worker", ("--no-watchdog",), None),
+            ("orchestrator,worker", ("--no-watchdog", "--no-dashboard"), None),
         ):
             with self.subTest(roles=roles, flags=flags):
                 code, out, err = self.run_main(*args, roles, *flags)
@@ -3586,6 +3586,8 @@ can_notify = ["orchestrator"]
                 self.assertEqual(len(starts), int(expected is not None))
                 if expected:
                     self.assertIn(f"--delivery {expected}", starts[0])
+                if "--no-watchdog" in flags:
+                    self.assertIn("tmux_team.codex_monitor", out)
 
     def test_bootstrap_respects_existing_team_watchdog(self) -> None:
         store = Store(load_config(self.config))

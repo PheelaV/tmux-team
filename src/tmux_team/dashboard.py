@@ -22,6 +22,7 @@ from .display import (
     watchdog_runner_display_state,
 )
 from .store import (
+    NATIVE_DELIVERY_STALE_SECONDS,
     OBLIGATION_VISIBLE_STATES,
     STALE_CLAIMED_STATE,
     Store,
@@ -128,6 +129,16 @@ def collect_dashboard_snapshot(
     alerts: list[DashboardAlert] = []
     if role_filter is None:
         alerts.extend(DashboardAlert(problem) for problem in dispatch_problems(conn))
+    if conn.execute("PRAGMA user_version").fetchone()[0] >= 15:
+        cutoff = (datetime.now(UTC) - timedelta(seconds=NATIVE_DELIVERY_STALE_SECONDS)).isoformat(timespec="seconds")
+        if conn.execute(
+            """SELECT 1 FROM native_delivery WHERE heartbeat<? AND EXISTS (
+                SELECT 1 FROM messages m JOIN wake_requests w ON w.message_id=m.id
+                WHERE w.delivery_actor IS NOT NULL AND m.state IN ('queued','notified','retrying')
+                AND (? IS NULL OR ? IN (m.sender,m.recipient)))""",
+            (cutoff, role_filter, role_filter),
+        ).fetchone():
+            alerts.append(DashboardAlert("Native delivery heartbeat is stale with handoffs awaiting pickup"))
     if store.config.supervision != "off":
         alerts.extend(
             DashboardAlert(f"Unattended {r['task']} | owner {r['owner']} | {r['reason']}")
@@ -310,21 +321,26 @@ def collect_dashboard_snapshot(
         notification_params = (role_filter, alert_limit)
     recent_failures = conn.execute(
         f"""
-        SELECT role, method, state, details, created_at
-        FROM notifications
+        SELECT role, method, state, details, created_at,
+          (EXISTS(SELECT 1 FROM messages m WHERE m.id=n.message_id AND m.message_kind!='notice'
+                   AND m.state IN ('claimed','acknowledged','completed'))
+           OR EXISTS(SELECT 1 FROM notifications s WHERE s.message_id=n.message_id AND s.id>n.id
+                     AND s.state IN ('submitted','notified'))) AS recovered
+        FROM notifications n
         WHERE {notification_where}
         ORDER BY created_at DESC, id DESC
         LIMIT ?
         """,
         notification_params,
     ).fetchall()
-    notification_history: list[DashboardAlert] = []
+    history_only: list[DashboardAlert] = []
     for row in recent_failures:
         alert = notification_alert(row)
-        notification_history.append(alert)
-        if not alert.stale:
+        if alert.stale or row["recovered"]:
+            history_only.append(alert)
+        else:
             alerts.append(alert)
-    alert_history = [*alerts, *(alert for alert in notification_history if alert.stale)]
+    alert_history = [*alerts, *history_only]
 
     return DashboardSnapshot(
         team=store.config.name,
@@ -351,6 +367,8 @@ def notification_alert(row) -> DashboardAlert:
     age = format_age(created_at)
     stale = datetime.now(UTC) - parse_utc_datetime(created_at) > timedelta(seconds=ALERTS_RECENT_WINDOW_SECONDS)
     text = f"{row['role']}: {row['state']} via {row['method']}: {row['details']}"
+    if row["recovered"]:
+        text = f"Recovered · {text}"
     return DashboardAlert(text=text, created_at=created_at, age=age, stale=stale)
 
 

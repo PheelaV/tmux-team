@@ -27,7 +27,16 @@ def read_trace(conn: sqlite3.Connection, store: Store, context: PolicyContext, m
     row = conn.execute("SELECT * FROM messages WHERE id=?", (message_id,)).fetchone()
     if row is None:
         raise ValueError(f"Unknown message: {message_id}")
-    authorize(store.config, context, "inbox.list", role=row["recipient"])
+    own_handoff = (
+        version >= 15
+        and context.actor == row["sender"]
+        and context.actor in store.config.roles
+        and conn.execute(
+            "SELECT 1 FROM wake_requests WHERE message_id=? AND delivery_actor IS NOT NULL", (message_id,)
+        ).fetchone()
+    )
+    if not own_handoff:
+        authorize(store.config, context, "inbox.list", role=row["recipient"])
     keys = (
         "id",
         "sender",
@@ -48,7 +57,8 @@ def read_trace(conn: sqlite3.Connection, store: Store, context: PolicyContext, m
             "details": json.loads(event["payload_json"]),
         }
         for event in conn.execute(
-            """SELECT * FROM events WHERE ref_id=? AND (type LIKE 'message.%' OR type LIKE 'review.%') ORDER BY id""",
+            """SELECT * FROM events WHERE ref_id=? AND
+               (type LIKE 'message.%' OR type LIKE 'review.%' OR type='delivery.feedback_queued') ORDER BY id""",
             (message_id,),
         )
     ]

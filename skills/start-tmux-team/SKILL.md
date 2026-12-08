@@ -221,7 +221,7 @@ tmux-team milestone add --kind routing --summary "Team started" --team
 
 In a hierarchy-enabled team, send new work to your manager, direct reports, or configured peers. Return delegated results with `--reply-to-sender`. When an inbox task names a reviewer, use `review submit <task-id> --candidate <full-sha-or-digest>` after claiming it. The reviewer checks the criterion and uses `review decide` with the same candidate, evidence, and an `accept` or `changes` verdict. Complete the original task after acceptance. The operator can inspect the history with `review show`.
 
-After a disconnected completion, retry with the same result and reply options. A delivery-enabled watchdog runner retries failed structured wakes. Reuse the existing inbox item when investigating a stalled handoff.
+After a disconnected completion, retry with the same result and reply options. For a native role-to-role handoff, the control plane delivers the wake independently of watchdog supervision. Keep the message ID. On a delivery or missed-pickup notice, trace that assignment, then retry, reassign or escalate according to its current state. The sender owns that decision.
 
 Complete delegated work with `tmux-team inbox complete ... --reply-to-sender` so the sender receives a normal durable completion notice. Do not also send the same result as a new task; send another message only when it represents genuinely separate follow-up work. Do not use completion replies for pure bookkeeping that would create reply loops.
 

@@ -196,7 +196,9 @@ Bootstrap opens or adopts the team control window `tt-control` and starts an iso
 It opens remote Codex TUIs in `tt-agents`, verifies each role's startup thread, and writes the thread IDs and pane
 targets to `.tmux-team/team.toml`. It queues the initial goal in SQLite and submits a compact wake to Codex.
 
-When the team includes an orchestrator and another role, bootstrap starts `team-supervision` in `tt-watchdogs`. Every five minutes it retries due wakes and reports actionable findings to the orchestrator. Healthy checks run locally. Use `--no-watchdog` if you manage supervision separately. Use `watchdog status team-supervision` to see the last check.
+Native role-to-role assignments go through the control plane. A sender gets the inbox ID immediately and a linked inbox notice if delivery repeatedly fails or the recipient misses pickup. This works with `--no-watchdog`. [Delivery and pickup](docs/receiving-and-hooks.md#native-handoffs)
+
+When the team includes an orchestrator and another role, bootstrap also starts `team-supervision` in `tt-watchdogs`. Every five minutes it checks outstanding work and reports actionable findings. Healthy checks run locally. Use `watchdog status team-supervision` to see the last check.
 
 When a Codex conversation launches the team, it receives blocker, decision and team completion handoffs. The orchestrator records the question or outcome as a milestone. `tmux-team operator show` identifies the destination and shows delivery receipts. [Dispatcher handoffs](docs/cli-reference.md#dispatcher-handoffs)
 

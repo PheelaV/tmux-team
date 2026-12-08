@@ -11,6 +11,7 @@ from typing import Any
 from .extensions.runner import HookDenied, HookError, HookRunner
 from .policy import PolicyContext, authorize
 from .store import (
+    NATIVE_DELIVERY_STALE_SECONDS,
     AfterCommit,
     Message,
     Store,
@@ -173,7 +174,29 @@ class TeamService:
                 "INSERT INTO review_requests VALUES(?,?,?,?)",
                 (message.id, prepared.reviewer, prepared.criterion, prepared.review_seconds),
             )
-        return SendMessageResult(message, blocked, None, duplicates)
+        notification = None
+        if (
+            prepared.wake
+            and prepared.sender in self.store.config.roles
+            and role_notify_method(self.store.get_role(conn, prepared.sender)) == "app-server-turn"
+            and role["state"] == "active"
+            and (role_notify_method(role) if prepared.notify_method == "auto" else prepared.notify_method)
+            == "app-server-turn"
+            and (worker := conn.execute("SELECT heartbeat FROM native_delivery").fetchone())
+        ):
+            conn.execute(
+                "UPDATE wake_requests SET delivery_actor=? WHERE message_id=?",
+                (self.context.actor or prepared.sender, message.id),
+            )
+            cutoff = (datetime.now(UTC) - timedelta(seconds=NATIVE_DELIVERY_STALE_SECONDS)).isoformat(
+                timespec="seconds"
+            )
+            healthy = worker["heartbeat"] >= cutoff
+            details = "queued for native control-plane delivery"
+            if not healthy:
+                details += "; delivery process heartbeat is stale, inspect its tmux pane"
+            notification = NotificationResult(healthy, details, "control-plane-queue")
+        return SendMessageResult(message, blocked, notification, duplicates)
 
     def finish_send(
         self, conn, result: SendMessageResult, actor: str | None, *, allow_inactive: bool = False
@@ -189,6 +212,8 @@ class TeamService:
             },
             actor=actor or result.message.sender,
         )
+        if result.notification is not None:
+            return result
         return replace(
             result, notification=self.deliver_wake(conn, result.message.id, actor=actor, initial=allow_inactive)
         )
@@ -205,7 +230,7 @@ class TeamService:
                      SELECT 1 FROM messages m JOIN roles r ON r.name=m.recipient
                      WHERE m.id=message_id AND m.state IN ('queued','notified','retrying')
                        AND (r.state='active' OR ?))
-                   RETURNING method, attempts""",
+                   RETURNING method, attempts, delivery_actor""",
                 (
                     now.isoformat(),
                     (now + timedelta(minutes=2)).isoformat(),
@@ -224,10 +249,11 @@ class TeamService:
                 conn,
                 role,
                 request["method"],
-                actor=actor,
+                actor=request["delivery_actor"] or actor,
                 bound=True,
                 retry=request["attempts"] > 1 or retry,
                 attempt_id=attempt_id,
+                native_delivery=request["delivery_actor"] is not None,
             )
         except HookDenied as exc:
             result = NotificationResult(False, str(exc), "manual", "hook_denied")
@@ -266,6 +292,7 @@ class TeamService:
             """SELECT w.message_id FROM wake_requests w JOIN messages m ON m.id=w.message_id
                JOIN roles r ON r.name=m.recipient WHERE w.due<=? AND r.state='active'
                AND m.state IN ('queued','notified','retrying')
+               AND w.delivery_actor IS NULL
                AND (NOT ? OR EXISTS (
                  SELECT 1 FROM notifications n WHERE n.message_id=w.message_id AND n.attempt=w.attempts
                    AND n.failure_code='transport_permission_denied'
@@ -516,6 +543,7 @@ class TeamService:
         bound: bool = False,
         retry: bool = False,
         attempt_id: int | None = None,
+        native_delivery: bool = False,
     ) -> NotificationResult:
         requested_method = method
         data = self.hook_runner.run(
@@ -536,6 +564,8 @@ class TeamService:
             if role_row is None:
                 raise KeyError(f"Unknown role: {role}")
             method = normalize_notify_method(role_notify_method(role_row))
+        if native_delivery and method != "app-server-turn":
+            raise ValueError("Native handoff requires app-server-turn delivery")
         if retry and method not in ("app-server-turn", "control-socket"):
             return NotificationResult(
                 False,
