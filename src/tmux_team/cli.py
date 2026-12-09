@@ -39,6 +39,7 @@ from .bootstrap import (
     parse_roles,
     supervision_guidance,
 )
+from .checkpoints import deliver_checkpoints, escalation_role
 from .config import (
     CONFIG_PATH_ENV,
     DEFAULT_CONFIG_PATH,
@@ -2481,7 +2482,9 @@ def cmd_watchdog_run(args: argparse.Namespace, store: Store, service: TeamServic
                 target = watchdog_notify_target(
                     store, conn, scope_role=effective_role, notify_role=effective_notify_role
                 )
-                service.retry_wakes(conn, effective_role, (f"watchdog:{name}", target))
+                retry_target = escalation_role(store.config, effective_role, effective_notify_role) or target
+                service.retry_wakes(conn, effective_role, (f"watchdog:{name}", retry_target))
+                deliver_checkpoints(service, conn, row, now, args.obligation_grace_seconds)
                 if not effective_role:
                     if store.config.supervision != "off":
                         supervision.run_supervision(
@@ -2498,7 +2501,11 @@ def cmd_watchdog_run(args: argparse.Namespace, store: Store, service: TeamServic
                     service,
                     conn,
                     name=name,
-                    findings=[f for f in findings if f["kind"] != "unattended_task"],
+                    findings=[
+                        f
+                        for f in findings
+                        if f["kind"] not in ("unattended_task", "obligation_overdue") and not f.get("checkpoint_notice")
+                    ],
                     scope_role=effective_role,
                     notify_role=effective_notify_role,
                     delivery_method=effective_delivery,
@@ -2516,7 +2523,12 @@ def cmd_watchdog_run(args: argparse.Namespace, store: Store, service: TeamServic
                 store.stop_watchdog_runner(conn, name=name, actor=name)
                 return 0
             if not sleep_watchdog_interval(
-                store, conn, name=name, interval_seconds=effective_interval, service=service
+                store,
+                conn,
+                name=name,
+                interval_seconds=effective_interval,
+                service=service,
+                obligation_grace_seconds=args.obligation_grace_seconds,
             ):
                 print(f"watchdog runner {name} stopped by durable state")
                 return 0
@@ -2850,6 +2862,7 @@ def sleep_watchdog_interval(
     interval_seconds: int,
     wake_on_pause: bool = True,
     service: TeamService | None = None,
+    obligation_grace_seconds: int = 0,
 ) -> bool:
     deadline = time.monotonic() + interval_seconds
     next_delivery_check = time.monotonic() + 5
@@ -2870,6 +2883,7 @@ def sleep_watchdog_interval(
         if int(row["interval_seconds"]) != started_interval:
             return True
         if service and time.monotonic() >= next_delivery_check:
+            deliver_checkpoints(service, conn, row, datetime.now(UTC), obligation_grace_seconds)
             if (
                 row["state"] == "running"
                 and not row["scope_role"]
@@ -3738,13 +3752,20 @@ def watchdog_findings(
 
 
 def watchdog_message_finding(kind: str, severity: str, row) -> dict[str, str]:
-    return {
+    finding = {
         "severity": severity,
         "kind": kind,
         "role": row["recipient"],
         "ref": row["id"],
         "summary": row["summary"],
     }
+    if (
+        row["message_kind"] == "notice"
+        and row["sender"].startswith("watchdog:")
+        and (row["correlation_key"] or "").startswith("checkpoint/")
+    ):
+        finding["checkpoint_notice"] = "true"
+    return finding
 
 
 def format_watchdog_finding(finding: dict[str, str]) -> str:

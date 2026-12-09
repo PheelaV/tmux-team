@@ -4,6 +4,8 @@ from datetime import UTC, datetime, timedelta
 
 from .policy import supervisor
 
+CHECKPOINT_DUE = "Action checkpoint or external review is due"
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS supervised_tasks (
  task TEXT PRIMARY KEY REFERENCES messages(id), owner TEXT NOT NULL, created TEXT NOT NULL,
@@ -128,6 +130,7 @@ def reconcile(db, task, now, reason):
             db.execute(
                 """UPDATE messages SET state='completed',completed_at=?,updated_at=?,result_status='superseded',
                 result_summary='Supervision resumed' WHERE id IN (SELECT message FROM supervision_contacts WHERE episode=?)
+                AND sender='watchdog:supervision' AND correlation_key GLOB 'unattended/*'
                 AND state IN ('queued','notified','retrying')""",
                 (now, now, episode["id"]),
             )
@@ -263,7 +266,7 @@ def run_supervision(service, db, interval, method, now):
     config = service.store.config
     with message_transaction(db):
         for t in db.execute("SELECT task FROM supervised_tasks WHERE closed IS NULL AND engaged=1").fetchall():
-            reconcile(db, t[0], now, "Action checkpoint or external review is due")
+            reconcile(db, t[0], now, CHECKPOINT_DUE)
         if config.supervision == "active":
             cancel_settled_reminders(db)
             remind_unanswered(db, now, interval)
@@ -356,20 +359,42 @@ def deliver_episode(service, db, episode, interval, method, now):
         ).fetchone()
         if current["settled"] or current["notice"] or latest != last:
             return
-        if outgoing:
+        # A missed action can also leave its whole outcome unattended. Reuse the
+        # checkpoint wake as the first contact, then follow the same reporting line.
+        checkpoint = None
+        if current["reason"] == CHECKPOINT_DUE and outgoing:
+            checkpoint = db.execute(
+                """SELECT m.id,m.recipient FROM obligations o JOIN messages m
+                   ON m.correlation_key IN ('checkpoint/' || o.id || '/' || o.next_update_at || '/owner',
+                                            'checkpoint/' || o.id || '/' || o.next_update_at || '/escalation')
+                   JOIN supervised_tasks t ON t.task=o.supervised_task
+                   WHERE t.task=? AND t.review_at IS NULL AND o.status IN ('active','blocked') AND o.next_update_at<=?
+                     AND m.sender GLOB 'watchdog:*' AND m.message_kind='notice'
+                     AND coalesce(m.result_status,'')!='superseded'
+                     AND ((? AND m.recipient=?) OR (NOT ? AND m.recipient=o.role))
+                   ORDER BY (m.recipient=?) DESC,m.created_at,m.id LIMIT 1""",
+                (task, now, escalating, target, escalating, owner),
+            ).fetchone()
+        if checkpoint:
+            target, contact = checkpoint["recipient"], checkpoint["id"]
+        elif outgoing:
             pending = service.persist_message(db, outgoing, exports)
-            db.execute("INSERT INTO supervision_contacts VALUES(?,?,?)", (current["id"], target, pending.message.id))
+            contact = pending.message.id
+        else:
+            contact = None
+        if contact:
+            db.execute("INSERT INTO supervision_contacts VALUES(?,?,?)", (current["id"], target, contact))
         if escalating:
-            launcher = None if pending else notice(db, config, "blocker", summary, body, task, now)
+            launcher = None if contact else notice(db, config, "blocker", summary, body, task, now)
             db.execute(
                 "UPDATE unattended SET escalated=coalesce(escalated,?),notice=? WHERE id=?",
                 (now, launcher, current["id"]),
             )
             incident(db, "unattended", task, str(current["id"]), now)
-        elif pending:
+        elif contact:
             db.execute(
                 "UPDATE unattended SET owner_message=?,error_since=NULL,last_error=NULL WHERE id=?",
-                (pending.message.id, current["id"]),
+                (contact, current["id"]),
             )
     if pending:
         service.finish_send(db, pending, "watchdog:supervision")

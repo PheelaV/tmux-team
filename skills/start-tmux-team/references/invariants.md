@@ -208,6 +208,7 @@ Watchdog checks are local supervision, not autonomous orchestration.
 - Watchdog runners must stay visible in tmux and self-describing in pane output.
 - Runner state must be inspected through `watchdog list`, `watchdog status`, `status --verbose`, `dashboard`, or `pane list --all`.
 - Do not confuse obligations with watchdog runners: obligations are role-owned commitments; watchdog runners are periodic checkers.
+- The delivery-enabled runner checks obligation deadlines between full scans. It wakes the owner once and escalates an unchanged deadline after one runner interval. The owner records progress, a dated pause, or the result on the obligation.
 - Bare watchdog checks are read-only. A delivery-enabled runner can create one durable escalation, wake the responsible role, and retry an eligible wake on an existing task. Roles own claims, completion, obligation changes, and milestones.
 
 ## Milestone Log

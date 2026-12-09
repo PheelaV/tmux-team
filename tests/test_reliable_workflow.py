@@ -7,6 +7,7 @@ import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, redirect_stderr, redirect_stdout
+from datetime import UTC, datetime, timedelta
 from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
@@ -15,6 +16,7 @@ from uuid import uuid4
 from test_acp_tui import FakeControlSocket
 from test_app_server_delivery import FakeAppServer
 from tmux_team.app_server import submit_app_server_wake
+from tmux_team.checkpoints import deliver_checkpoints
 from tmux_team.cli import main, sleep_watchdog_interval
 from tmux_team.config import ConfigError, load_config
 from tmux_team.dispatcher import bind_dispatcher, deliver_notice, dispatcher_target, retry_dispatches
@@ -242,6 +244,133 @@ can_send_to=["reviewer"]
             with patch("socket.create_connection", side_effect=server.create_connection), ThreadPoolExecutor(2) as pool:
                 list(pool.map(race, range(2)))
             self.assertEqual(server.methods.count("thread/queue/add"), 1)
+
+    def test_checkpoint_wakes_owner_between_scans_then_escalates_once_despite_ack(self):
+        now = datetime.now(UTC).replace(microsecond=0)
+        self.store.start_obligation(
+            self.conn,
+            role="worker",
+            summary="Check the job",
+            goal=None,
+            created_by="worker",
+            next_update_at=now.isoformat(),
+        )
+        team = self.store.upsert_watchdog_runner(
+            self.conn, name="team", state="running", interval_seconds=300, delivery_method="app-server-turn"
+        )
+        with FakeAppServer() as server, patch("socket.create_connection", side_effect=server.create_connection):
+            for role in ("worker", "orchestrator"):
+                self.store.bind_role_app_server(self.conn, role, server.endpoint, f"{role}-thread")
+            with (
+                patch("tmux_team.cli.time.sleep"),
+                patch("tmux_team.cli.time.monotonic", side_effect=[0, 0, 0, 5, 5, 300]),
+            ):
+                sleep_watchdog_interval(self.store, self.conn, name="team", interval_seconds=300, service=self.operator)
+            self.assertEqual(server.queue_params["threadId"], "worker-thread")
+            reminder = self.store.claim_next(self.conn, "worker", 60)
+            self.store.ack_message(self.conn, "worker", reminder["id"])
+            sent = datetime.fromisoformat(reminder["created_at"])
+            with closing(self.store.connect()) as reopened:
+                deliver_checkpoints(self.operator, reopened, team, sent + timedelta(seconds=299), 0)
+                self.assertEqual(server.methods.count("thread/queue/add"), 1)
+                deliver_checkpoints(self.operator, reopened, team, sent + timedelta(seconds=300), 0)
+                deliver_checkpoints(self.operator, reopened, team, sent + timedelta(seconds=600), 0)
+            self.assertEqual(server.queue_params["threadId"], "orchestrator-thread")
+            self.assertEqual(server.methods.count("thread/queue/add"), 2)
+
+    def test_checkpoint_race_scope_grace_and_superseded_transport_retry(self):
+        now = datetime.now(UTC).replace(microsecond=0)
+        obligation = self.store.start_obligation(
+            self.conn, role="worker", created_by="worker", summary="Observe", goal=None, next_update_at=now.isoformat()
+        )["id"]
+
+        def runner(name, scope=None, method="app-server-turn", state="running"):
+            return self.store.upsert_watchdog_runner(
+                self.conn, name=name, state=state, interval_seconds=300, scope_role=scope, delivery_method=method
+            )
+
+        for row in (runner("peer", "peer"), runner("report", method="report-only"), runner("paused", state="paused")):
+            deliver_checkpoints(self.operator, self.conn, row, now, 0)
+        rows = (runner("worker", "worker"), runner("team"))
+        deliver_checkpoints(self.operator, self.conn, rows[0], now, 5)
+        self.assertIsNone(self.conn.execute("SELECT id FROM messages").fetchone())
+
+        def race(row):
+            with closing(self.store.connect()) as db:
+                deliver_checkpoints(self.operator, db, row, now + timedelta(seconds=5), 5)
+
+        with ThreadPoolExecutor(2) as pool:
+            list(pool.map(race, rows))
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM messages").fetchone()[0], 1)
+        future = now + timedelta(hours=1)
+        self.store.update_obligation(
+            self.conn,
+            role="worker",
+            obligation_id=obligation,
+            summary="Still running",
+            actor="worker",
+            next_update_at=future.isoformat(),
+        )
+        deliver_checkpoints(self.operator, self.conn, rows[1], now + timedelta(minutes=5), 0)
+        self.assertEqual(
+            [tuple(r) for r in self.conn.execute("SELECT recipient,result_status FROM messages")],
+            [("worker", "superseded")],
+        )
+        deliver_checkpoints(self.operator, self.conn, rows[1], future, 0)
+        self.store.complete_obligation(
+            self.conn, role="worker", obligation_id=obligation, status="done", summary="Verified"
+        )
+        deliver_checkpoints(self.operator, self.conn, rows[1], future + timedelta(minutes=5), 0)
+        self.assertEqual(
+            [tuple(r) for r in self.conn.execute("SELECT recipient,result_status FROM messages")],
+            [("worker", "superseded"), ("worker", "superseded")],
+        )
+
+    def test_owner_updates_during_checkpoint_preparation(self):
+        now = datetime.now(UTC).replace(microsecond=0)
+        obligation = self.store.start_obligation(
+            self.conn, role="worker", created_by="worker", summary="Check", goal=None, next_update_at=now.isoformat()
+        )["id"]
+        runner = self.store.upsert_watchdog_runner(
+            self.conn, name="team", state="running", interval_seconds=300, delivery_method="app-server-turn"
+        )
+        prepare = self.operator.prepare_message
+
+        def advance(*args, **kwargs):
+            with closing(self.store.connect()) as owner_db:
+                self.store.pause_obligation(
+                    owner_db, role="worker", obligation_id=obligation, reason="Waiting for input"
+                )
+            return prepare(*args, **kwargs)
+
+        with patch.object(self.operator, "prepare_message", side_effect=advance):
+            deliver_checkpoints(self.operator, self.conn, runner, now, 0)
+        self.assertIsNone(self.conn.execute("SELECT id FROM messages").fetchone())
+
+    def test_denied_checkpoint_wake_retries_original_notice_after_runner_restart(self):
+        self.store.start_obligation(
+            self.conn,
+            role="peer",
+            created_by="peer",
+            summary="Inspect results",
+            goal=None,
+            next_update_at="2000-01-01T00:00:00+00:00",
+        )
+        args = ("watchdog", "run", "--once", "--role", "peer", "--delivery", "app-server-turn")
+        with FakeAppServer() as server:
+            self.store.bind_role_app_server(self.conn, "peer", server.endpoint, "peer-thread")
+            with patch("socket.create_connection", side_effect=PermissionError("socket denied")):
+                self.cli("operator", *args)
+            reminder = self.conn.execute("SELECT message_id FROM wake_requests").fetchone()[0]
+            self.conn.execute("UPDATE wake_requests SET due='2000'")
+            self.conn.commit()
+            with patch("socket.create_connection", side_effect=server.create_connection):
+                self.cli("operator", *args)
+            self.assertEqual(server.methods.count("thread/queue/add"), 1)
+            self.assertEqual(server.queue_params["threadId"], "peer-thread")
+            self.assertEqual([r[0] for r in self.conn.execute("SELECT id FROM messages")], [reminder])
+            trace = json.loads(self.cli("peer", "trace", reminder, "--json"))
+            self.assertEqual([a["failure_code"] for a in trace["wake_attempts"]], ["transport_permission_denied", None])
 
     def test_completion_atomic_rollback_and_racing_retries(self):
         task = self.task(wake=False).message

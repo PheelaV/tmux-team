@@ -290,6 +290,8 @@ class Store:
 
             CREATE INDEX IF NOT EXISTS idx_obligations_role_status_updated
               ON obligations(role, status, updated_at);
+            CREATE INDEX IF NOT EXISTS idx_obligations_checkpoint ON obligations(next_update_at)
+              WHERE status IN ('active','blocked') AND next_update_at IS NOT NULL;
 
             CREATE TABLE IF NOT EXISTS todos (
               id TEXT PRIMARY KEY,
@@ -2700,6 +2702,17 @@ class Store:
     ) -> None:
         now = utc_now()
         payload_json = json.dumps(payload, sort_keys=True)
+        if event_type in ("obligation.updated", "obligation.paused", "obligation.completed"):
+            # Retire undelivered notices with the obligation so retries cannot resurrect an old checkpoint.
+            prefix = f"checkpoint/{ref_id}/"
+            due = payload.get("next_update_at")
+            conn.execute(
+                """UPDATE messages SET state='completed',updated_at=?,completed_at=?,result_status='superseded',
+                   result_summary='Checkpoint changed' WHERE correlation_key GLOB ?
+                   AND correlation_key NOT IN (?,?) AND sender GLOB 'watchdog:*' AND message_kind='notice'
+                   AND state IN ('queued','retrying','notified')""",
+                (now, now, prefix + "*", f"{prefix}{due}/owner", f"{prefix}{due}/escalation"),
+            )
         if self.config.supervision != "off":
             supervision.on_transition(conn, event_type, ref_id, actor, payload, now)
         conn.execute(

@@ -239,6 +239,8 @@ Before parking with a promised follow-up, look up the owner's obligations. Recor
 
 For a background job, verify that exit will start the next authorized step or return the failing step to its owner. Record the owner and a fallback checkpoint. If exit notification is unavailable, keep an owner watching through exit.
 
+Put the promised time in the obligation with `--next-update-in`. The delivery watchdog checks it between full scans and wakes the owner. On receipt, record the result, the next checkpoint, or a dated pause. An unchanged deadline escalates after one runner interval.
+
 Carry parent message IDs with `send --related-to` and `obligation start --task MESSAGE --next-update-in DURATION`. Keep an investigator on safe next steps during a hold. The accountable supervisor records a genuine external dependency with `supervision wait` and closes the outcome with evidence. Use result milestones for intermediate work. Private improvement drafts are advisory and require the operator's signed decision on the exact revision.
 
 Reference the supervised assignment in a decision or blocker milestone. Return the operator's answer with the supplied command. Finish the linked assignments, obligations and required reviews before closing the outcome, then use the closed root ID as the final completion milestone's reference.

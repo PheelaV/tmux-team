@@ -317,6 +317,7 @@ Watchdog checks are local supervision, not autonomous orchestration.
 - Watchdog runner state is durable SQLite state and must appear in `status --verbose` and `dashboard`.
 - `tmux-team pane list --all` must mark watchdog panes as watchdog infrastructure, not as ordinary unmanaged shells.
 - Obligations and watchdog runners are different: obligations are role-owned commitments; watchdog runners are schedulers/checkers that periodically inspect durable state.
+- A delivery-enabled runner checks recorded obligation deadlines between full scans. Each deadline gets one owner reminder and at most one distinct supervisor escalation after one runner interval. Transport retries reuse the inbox message. A changed checkpoint supersedes unclaimed reminders.
 
 ## State
 

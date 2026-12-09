@@ -125,6 +125,13 @@ def supervision_command(store, db, args, actor):
                  WHERE task=?""",
                 (args.dependency, args.party, args.follow_up, review, args.reference, task),
             )
+            db.execute(
+                """UPDATE messages SET state='completed',updated_at=?,completed_at=?,result_status='superseded',
+                   result_summary='External wait recorded' WHERE related_to=? AND sender GLOB 'watchdog:*'
+                   AND message_kind='notice' AND correlation_key GLOB 'checkpoint/*'
+                   AND state IN ('queued','retrying','notified')""",
+                (now, now, task),
+            )
             payload = {
                 "dependency": args.dependency,
                 "party": args.party,
