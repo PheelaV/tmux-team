@@ -15,6 +15,10 @@ review_sampling = false
 
 ## Continue, wait or close
 
+Before parking on a running process, the owner verifies what will happen on exit. Success starts the next approved step. Failure returns the failing step and its evidence to the owner. Record the owner and fallback checkpoint in the existing obligation. If the job has no exit notification, have an owner monitor it through exit.
+
+Before raising an operator decision, check the assignment and the decisions it references. If an approval covers the same identity, action and resources, cite it and proceed. A previous successful run alone establishes no authority. If a decision is still needed, say what additional permission or information is missing and who can supply it.
+
 Use the supervised assignment ID in a blocker or decision milestone's `--ref`. Once its launcher receipt is queued, `operator show` and the dashboard show that an answer is outstanding. In active mode, one reminder goes to the same launcher after one watchdog interval. Use the supplied reply command to keep the answer on the original outcome. An answer ends the reminder. The supervisor still owns the next action.
 
 Before closing an outcome, complete its linked inbox assignments, settle its obligations and obtain any required candidate acceptance. Root completion can close the outcome automatically when the accountable owner finishes last. Record child evidence as a `result`. For the final team completion milestone, pass the closed root ID in `--ref`.

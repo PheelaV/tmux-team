@@ -4,6 +4,8 @@ All notable user-visible changes should be recorded here. Keep migration notes c
 
 ## Unreleased
 
+- Role startup and recovery instructions now cover background job exits. Blocker handoffs ask the launcher to check the assignment and referenced approvals before requesting a decision.
+
 - Native role-to-role delivery runs in the Codex control-plane process with watchdog supervision off. A missed pickup or persistent delivery failure returns to the sender with the original message ID. Recovered attempts move to dashboard history. Schema 15 requires upgrading the CLI and long-running processes together. For an existing native team, sleep with the current installation and resume with the upgrade at a planned handoff.
 
 - Ordinary sleep preserves unrelated processes in mixed tmux windows. A surviving window gets a preserved name so resume can restore the team layout.

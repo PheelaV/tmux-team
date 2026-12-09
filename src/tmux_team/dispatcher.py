@@ -59,7 +59,14 @@ def record_dispatch_notice(conn, config, milestone) -> str | None:
         text += milestone["body"][:1200] + "\n"
     if milestone["ref_id"]:
         text += f"Reference: {milestone['ref_id'][:400]}\n"
-    text += "Surface this handoff to the operator. Decisions and approvals remain with their named owners."
+    if kind in ("blocker", "decision"):
+        text += (
+            "Check the assignment and its referenced decisions. If the named owner already answered this question "
+            "for the same scope, relay that answer with its reference. Otherwise ask the owner for the specific "
+            "missing decision or information."
+        )
+    else:
+        text += "Surface this handoff to the operator. Decisions and approvals remain with their named owners."
     via_relay = target and target["endpoint"] == "relay"
     if not via_relay and kind in ("blocker", "decision") and config.config_path and "orchestrator" in config.roles:
         reply = shlex.join(
@@ -79,7 +86,7 @@ def record_dispatch_notice(conn, config, milestone) -> str | None:
                 *(["--related-to", outcome["task"]] if outcome else []),
             ]
         )
-        text += f" After the operator answers, relay their decision using {reply} with --summary and --body."
+        text += f" Relay the owner's answer using {reply} with --summary and --body."
     conn.execute(
         """INSERT INTO dispatch_notices(id, created_at, thread, endpoint, text, kind, state, task)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",

@@ -186,7 +186,7 @@ claimed work.
 
 Submit control corrections using the ordinary `send` command with current permissions. If it returns a message ID and a socket error, the inbox entry is durable. Trace that ID and let the team delivery watchdog retry its wake. Asking for elevated socket access before enqueue can leave the entire correction waiting on a prompt.
 
-Before parking on a human decision, the orchestrator records `milestone add --team --kind blocker --summary "…"` with the decision and evidence. For final handoff use `--team --kind completion`. Check the printed dispatcher receipt. Keep the gated obligation open for the owner's answer. If delivery is unbound or uncertain, involve tt-control and inspect `operator show`.
+Before asking the operator, check the assignment and referenced decisions. Relay an existing answer with its reference when it covers the same action and scope. Otherwise name the missing authority or information and its owner in `milestone add --team --kind blocker --summary "…"`. For final handoff use `--team --kind completion`. Check the printed dispatcher receipt. Keep the gated obligation open for the owner's answer. If delivery is unbound or uncertain, involve tt-control and inspect `operator show`.
 
 After dispatching delegated work, end the current turn and rely on the configured
 wake transport. Do not shell-poll `inbox next`, sleep in a polling loop, or keep a
@@ -236,6 +236,8 @@ Use `tmux-team pane capture <role> --lines N --offset N` to inspect live pane ou
 Use `tmux-team watchdog` for report-only durable-state checks. Use delivery-enabled `watchdog run --once` or `watchdog start` when findings should create durable inbox pressure and wake a role. Runners are visible panes in `tt-watchdogs`, not role agents; change them with `watchdog update/pause/resume/stop`.
 
 Before parking with a promised follow-up, look up the owner's obligations. Record the next update or pause with a review time, then close the obligation with evidence. After fan-out, the orchestrator owns any remaining integration checkpoint. Bootstrap supplies one team-wide delivery runner unless the operator opts out with `--no-watchdog`. During a supervision review, check its scope, delivery method and last tick. Trace missed replies by their existing message IDs. Send a correction through the orchestrator to the affected owners, then verify the receipts and record the outcome in a milestone.
+
+For a background job, verify that exit will start the next authorized step or return the failing step to its owner. Record the owner and a fallback checkpoint. If exit notification is unavailable, keep an owner watching through exit.
 
 Carry parent message IDs with `send --related-to` and `obligation start --task MESSAGE --next-update-in DURATION`. Keep an investigator on safe next steps during a hold. The accountable supervisor records a genuine external dependency with `supervision wait` and closes the outcome with evidence. Use result milestones for intermediate work. Private improvement drafts are advisory and require the operator's signed decision on the exact revision.
 

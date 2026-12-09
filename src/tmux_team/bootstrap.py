@@ -42,7 +42,7 @@ from .native_delivery import heartbeat
 from .service import TeamService
 from .store import Store
 
-ROLE_CONTRACT_VERSION = "2026-11-19.2"
+ROLE_CONTRACT_VERSION = "2026-12-09.1"
 TEAM_WATCHDOG = "team-supervision"
 DEFAULT_ROLES = ("orchestrator", "implementer", "collector", "trainer")
 DEFAULT_AGENT_LAYOUT = "grouped"
@@ -1811,6 +1811,9 @@ def supervision_guidance(role: str) -> str:
         "Start or update one obligation with its goal and next update. For an external decision, pause it with "
         "a reason and review time. Close it with evidence when resolved. Keep one-shot steps as inbox todos.\n"
         "Link the action with obligation start --task MESSAGE --next-update-in DURATION. "
+        "Before parking on a running process, verify that its exit will trigger the next authorized step on success "
+        "and return the failing step to its owner on error. Record the owner and fallback checkpoint. "
+        "If an exit trigger is unavailable, keep an owner watching the process through its exit. "
         "Keep investigating safe alternatives while a risky action is on hold.\n"
     )
     if role == "orchestrator":
@@ -1820,6 +1823,8 @@ def supervision_guidance(role: str) -> str:
             "dependency and supervision close with acceptance evidence for a finished outcome. "
             "Trace any returned handoff notice and resolve failed delivery or missed pickup yourself. "
             "Check the delivery watchdog for unattended work when supervision is enabled. "
+            "Check the assignment and its referenced decisions before escalating. If a recorded decision covers "
+            "the action, cite it and continue. Otherwise name the precise missing authority or information and who owns it. "
             "When work needs an external decision, record one `milestone add --team --kind blocker` with the exact "
             "question, evidence and --ref ASSIGNMENT before parking. At final handoff use --team --kind completion "
             "--ref CLOSED_ROOT. Verify the "

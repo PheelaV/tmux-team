@@ -3374,6 +3374,7 @@ can_notify = ["orchestrator"]
         self.assertIn("approve/cancel/update follow-up", prompt)
         self.assertIn("obligation list --role orchestrator", prompt)
         self.assertIn("delivery watchdog", prompt)
+        self.assertIn("missing authority or information", prompt)
 
     def test_compact_startup_prompt_keeps_mandatory_skill_and_role_loop(self) -> None:
         compact = role_startup_prompt("collector", agent_runtime="acp", instruction_profile="compact")
@@ -3384,6 +3385,9 @@ can_notify = ["orchestrator"]
         self.assertIn("tmux-team memory show --role collector", compact)
         self.assertIn("tmux-team inbox next --role collector", compact)
         self.assertIn("do not poll or invent work", compact)
+        for prompt in (compact, guided):
+            self.assertIn("next authorized step on success", prompt)
+            self.assertIn("failing step to its owner on error", prompt)
         self.assertLess(len(compact), len(guided))
 
     def test_bootstrap_dry_run_plans_visible_remote_tui_team(self) -> None:

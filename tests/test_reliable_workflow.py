@@ -98,6 +98,7 @@ can_send_to=["reviewer"]
             wake = server.queue_params
             self.assertEqual(wake["threadId"], thread)
             self.assertIn("decision.md", wake["input"][0]["text"])
+            self.assertIn("for the same scope, relay that answer with its reference", wake["input"][0]["text"])
             notice_id = wake["clientUserMessageId"]
             self.assertIn(f"--to orchestrator --correlation-key {notice_id}", wake["input"][0]["text"])
             self.assertIn(notice_id, self.cli("operator", "operator", "show"))
