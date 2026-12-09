@@ -22,6 +22,7 @@ from tmux_team.config import ConfigError, load_config
 from tmux_team.dispatcher import bind_dispatcher, deliver_notice, dispatcher_target, retry_dispatches
 from tmux_team.extensions.runner import HookResult
 from tmux_team.mcp_server import call_tool
+from tmux_team.native_delivery import report_unpicked
 from tmux_team.policy import PolicyContext
 from tmux_team.service import TeamService
 from tmux_team.store import Store
@@ -535,6 +536,155 @@ can_send_to=["reviewer"]
         alerts = self.conn.execute("SELECT * FROM messages WHERE sender='watchdog:pressure' ORDER BY rowid").fetchall()
         self.assertEqual([row["priority"] for row in alerts], ["high", "urgent"])
         self.assertIn("New decision", self.store.read_message_body(self.conn, alerts[-1]))
+
+    def missed_pickups(self, *originals):
+        with self.conn:
+            for original in originals:
+                self.conn.execute("UPDATE messages SET created_at='2000' WHERE id=?", (original,))
+                self.conn.execute(
+                    """UPDATE wake_requests SET delivery_actor='orchestrator',last_attempt='2000',due=NULL,
+                       lease=NULL,last_error=NULL WHERE message_id=?""",
+                    (original,),
+                )
+        report_unpicked(self.store, self.conn)
+        notices = {}
+        for _ in originals:
+            notice = self.store.claim_next(self.conn, "orchestrator", 600)
+            notices[notice["related_to"]] = notice["id"]
+        return notices
+
+    def pickup_evidence(self, original, *, accepted_handoff=False):
+        result = self.operator.send_message(
+            self.conn,
+            sender="worker",
+            recipient="orchestrator",
+            priority="normal",
+            summary="Verified candidate",
+            body="Independent replay passed",
+            related_to=original,
+            wake=False,
+        ).message.id
+        self.assertEqual(self.store.claim_next(self.conn, "orchestrator", 600)["id"], result)
+        if accepted_handoff:
+            self.store.ack_message(self.conn, "orchestrator", result)
+        else:
+            self.store.complete_message(self.conn, "orchestrator", result, "done", "Replay accepted")
+        return result
+
+    def test_reconciled_pickup_stays_in_report_and_unanswered_pickups_escalate(self):
+        resolved = self.task(message_kind="completion_notice").message.id
+        unanswered = self.task().message.id
+        plain_done = self.task().message.id
+        evidence = self.pickup_evidence(resolved)
+        notices = self.missed_pickups(resolved, unanswered, plain_done)
+        self.cli("orchestrator", "inbox", "ack", notices[unanswered])
+        args = (
+            "watchdog",
+            "run",
+            "--name",
+            "pressure",
+            "--role",
+            "worker",
+            "--interval",
+            "1m",
+            "--once",
+            "--delivery",
+            "app-server-turn",
+        )
+        self.assertNotIn("pressure: ", self.cli("operator", *args))
+        complete = ("inbox", "complete", notices[resolved], "--summary", "Replay verified", "--resolved-by")
+        self.cli("orchestrator", *complete, notices[resolved], ok=False)
+        self.cli("orchestrator", *complete, unanswered, ok=False)
+        self.cli("orchestrator", *complete, evidence)
+        with patch.dict(os.environ, {"TMUX_TEAM_ROLE": "orchestrator"}):
+            replay = call_tool(
+                self.store,
+                self.conn,
+                "team_complete",
+                {
+                    "role": "orchestrator",
+                    "message_id": notices[resolved],
+                    "summary": "Replay verified",
+                    "resolved_by": evidence,
+                },
+            )
+        self.assertEqual(replay["message"]["state"], "completed")
+        self.cli("orchestrator", *complete, unanswered, ok=False)
+        self.cli("orchestrator", "inbox", "complete", notices[plain_done], "--summary", "Noted")
+        with self.conn:
+            self.conn.execute("UPDATE messages SET created_at='2000' WHERE id=?", (notices[unanswered],))
+        reported = json.loads(self.cli("operator", "watchdog", "--role", "worker", "--json"))
+        self.assertEqual({f["ref"] for f in reported if f["kind"] == "unclaimed_pending"}, set(notices))
+        self.cli("operator", *args)
+        self.cli("operator", *args)
+        alerts = self.conn.execute("SELECT * FROM messages WHERE sender='watchdog:pressure'").fetchall()
+        self.assertEqual(len(alerts), 1)
+        body = self.store.read_message_body(self.conn, alerts[0])
+        self.assertIn(unanswered, body)
+        self.assertIn(plain_done, body)
+        self.assertNotIn(resolved, body)
+        trace = json.loads(self.cli("orchestrator", "trace", resolved, "--json"))
+        dispositions = [e["details"] for e in trace["events"] if e["type"] == "delivery.pickup_reconciled"]
+        self.assertEqual(dispositions, [{"notice": notices[resolved], "resolved_by": evidence}])
+        self.assertIn(trace["message"]["state"], ("queued", "notified", "retrying"))
+
+    def test_pickup_reconciled_during_watchdog_preparation_is_removed_from_group(self):
+        resolved = self.task().message.id
+        unanswered = self.task().message.id
+        evidence = self.pickup_evidence(resolved)
+        notices = self.missed_pickups(resolved, unanswered)
+        with self.conn:
+            self.conn.execute("UPDATE messages SET created_at='2000' WHERE message_kind='delivery_notice'")
+        prepare = TeamService.prepare_message
+
+        def reconcile(service, conn, outgoing, *args, **kwargs):
+            prepared = prepare(service, conn, outgoing, *args, **kwargs)
+            if outgoing.sender == "watchdog:pressure" and resolved in outgoing.body:
+                self.operator.complete_message_with_optional_reply(
+                    self.conn, "orchestrator", notices[resolved], "done", "Verified", resolved_by=evidence
+                )
+            return prepared
+
+        with patch.object(TeamService, "prepare_message", reconcile):
+            self.cli(
+                "operator",
+                "watchdog",
+                "run",
+                "--name",
+                "pressure",
+                "--once",
+                "--role",
+                "worker",
+                "--delivery",
+                "app-server-turn",
+            )
+        alerts = self.conn.execute("SELECT * FROM messages WHERE sender='watchdog:pressure'").fetchall()
+        self.assertEqual(len(alerts), 1)
+        body = self.store.read_message_body(self.conn, alerts[0])
+        self.assertIn(unanswered, body)
+        self.assertNotIn(resolved, body)
+
+    def test_pickup_resolution_checks_evidence_and_preserves_urgent_and_failed_delivery_pressure(self):
+        original = self.task().message.id
+        unrelated = self.task(wake=False).message.id
+        evidence = self.pickup_evidence(original, accepted_handoff=True)
+        other_result = self.pickup_evidence(unrelated)
+        notice = self.missed_pickups(original)[original]
+        with self.conn:
+            self.conn.execute("UPDATE messages SET priority='urgent' WHERE id=?", (original,))
+        args = ("watchdog", "run", "--once", "--role", "worker", "--delivery", "app-server-turn")
+        self.assertIn("pressure: ", self.cli("operator", *args, "--name", "urgent"))
+        complete = ("inbox", "complete", notice, "--resolved-by")
+        self.assertIn("another supervised task", self.cli("orchestrator", *complete, other_result, ok=False))
+        self.cli("worker", *complete, evidence, ok=False)
+        self.assertEqual(self.conn.execute("SELECT state FROM messages WHERE id=?", (notice,)).fetchone()[0], "claimed")
+        self.cli("orchestrator", *complete, evidence)
+        self.assertNotIn("pressure: ", self.cli("operator", *args, "--name", "reconciled"))
+        with self.conn:
+            self.conn.execute(
+                "UPDATE wake_requests SET last_error='transport unavailable' WHERE message_id=?", (original,)
+            )
+        self.assertIn("pressure: ", self.cli("operator", *args, "--name", "unavailable"))
 
     def test_export_failure_returns_committed_id_and_submits_wake(self):
         with FakeAppServer() as server, patch("socket.create_connection", side_effect=server.create_connection):

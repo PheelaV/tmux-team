@@ -46,7 +46,9 @@ def report_unpicked(store, conn):
                 priority="high",
                 summary=f"Check handoff to {row['recipient']}: {row['summary']}",
                 body=f"{reason}\nTrace the original assignment with tmux-team trace {row['id']}. "
-                "Check its current state before retrying, reassigning or escalating.",
+                "Check its current state before retrying, reassigning or escalating. "
+                "If a result or accepted handoff resolves the pickup, complete this notice with "
+                "--resolved-by MESSAGE to record the evidence.",
                 related_to=row["id"],
                 message_kind="delivery_notice",
                 wake_method="app-server-turn",

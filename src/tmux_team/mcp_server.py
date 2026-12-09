@@ -74,6 +74,10 @@ def list_tools() -> list[dict[str, Any]]:
                     "reply_to_sender": {"type": "boolean", "default": False},
                     "reply_wake": {"type": "boolean", "default": True},
                     "allow_open_todos": {"type": "boolean", "default": False},
+                    "resolved_by": {
+                        "type": "string",
+                        "description": "Evidence message resolving a native delivery notice",
+                    },
                     "status": {"type": "string", "default": "done"},
                     "summary": {"type": "string", "default": ""},
                 },
@@ -225,6 +229,7 @@ def team_complete(service: TeamService, conn: Any, args: dict[str, Any]) -> dict
         reply_to_sender=reply_to_sender,
         reply_wake=reply_wake,
         allow_open_todos=bool_arg(args, "allow_open_todos", False),
+        resolved_by=required_str(args, "resolved_by") if "resolved_by" in args else None,
         actor=role,
     )
     result: dict[str, Any] = {"message": message_dict(service.store, conn, completed.message)}

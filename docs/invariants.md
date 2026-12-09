@@ -318,6 +318,7 @@ Watchdog checks are local supervision, not autonomous orchestration.
 - `tmux-team pane list --all` must mark watchdog panes as watchdog infrastructure, not as ordinary unmanaged shells.
 - Obligations and watchdog runners are different: obligations are role-owned commitments; watchdog runners are schedulers/checkers that periodically inspect durable state.
 - A delivery-enabled runner checks recorded obligation deadlines between full scans. Each deadline gets one owner reminder and at most one distinct supervisor escalation after one runner interval. Transport retries reuse the inbox message. A changed checkpoint supersedes unclaimed reminders.
+- A sender can reconcile a native pickup notice against a traceable result or accepted handoff. Show its original pending state in reports and exclude the reconciled pickup from periodic pressure. Unanswered pickup notices remain eligible for escalation.
 
 ## State
 
