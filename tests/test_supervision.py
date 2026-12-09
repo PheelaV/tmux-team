@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from test_app_server_delivery import FakeAppServer
 from tmux_team import improvements, supervision
+from tmux_team.checkpoints import deliver_checkpoints
 from tmux_team.cli import main
 from tmux_team.config import load_config
 from tmux_team.dispatcher import bind_dispatcher, deliver_notice, dispatch_problems, retry_dispatches
@@ -204,6 +205,29 @@ class SupervisionTests(unittest.TestCase):
         self.assertEqual(
             1, self.db.execute("SELECT count(*) FROM improvement_drafts WHERE pattern='cutoff'").fetchone()[0]
         )
+
+    def test_expired_linked_action_shares_owner_wake_and_manager_escalation(self):
+        self.send("orchestrator", "worker", related_to=self.task)
+        self.start("worker")
+        runner = self.store.upsert_watchdog_runner(
+            self.db, name="team", state="running", interval_seconds=60, delivery_method="app-server-turn"
+        )
+        for seconds in (300, 360, 361):
+            now = self.now + timedelta(seconds=seconds)
+            with patch("tmux_team.store.utc_now", return_value=now.isoformat()):
+                deliver_checkpoints(self.service, self.db, runner, now, 0)
+                self.tick(seconds)
+        contacts = self.db.execute(
+            "SELECT c.role,m.correlation_key FROM supervision_contacts c "
+            "JOIN messages m ON m.id=c.message ORDER BY c.rowid"
+        ).fetchall()
+        self.assertEqual(
+            [(r[0], r[1].split("/")[-1]) for r in contacts], [("worker", "owner"), ("orchestrator", "escalation")]
+        )
+        self.assertEqual(
+            2, self.db.execute("SELECT count(*) FROM messages WHERE sender GLOB 'watchdog:*'").fetchone()[0]
+        )
+        self.assertEqual(0, self.db.execute("SELECT count(*) FROM dispatch_notices").fetchone()[0])
 
     def test_assigned_action_requires_acceptance_and_independent_tasks_stay_separate(self):
         child = self.send("orchestrator", "worker", related_to=self.task)

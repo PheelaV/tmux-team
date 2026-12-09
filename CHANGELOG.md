@@ -4,6 +4,8 @@ All notable user-visible changes should be recorded here. Keep migration notes c
 
 ## Unreleased
 
+- Delivery-enabled watchdogs check recorded obligation deadlines between full scans. A due checkpoint wakes its owner. A checkpoint still outstanding one runner interval later goes to the escalation role. Restarted runners reuse the durable notices.
+
 - Role startup and recovery instructions now cover background job exits. Blocker handoffs ask the launcher to check the assignment and referenced approvals before requesting a decision.
 
 - Native role-to-role delivery runs in the Codex control-plane process with watchdog supervision off. A missed pickup or persistent delivery failure returns to the sender with the original message ID. Recovered attempts move to dashboard history. Schema 15 requires upgrading the CLI and long-running processes together. For an existing native team, sleep with the current installation and resume with the upgrade at a planned handoff.
