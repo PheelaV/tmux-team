@@ -4,6 +4,8 @@ All notable user-visible changes should be recorded here. Keep migration notes c
 
 ## Unreleased
 
+- Senders can complete a native delivery notice with `--resolved-by MESSAGE` to link a verified result or accepted handoff. The periodic watchdog shows the outstanding pickup in its report and skips duplicate pressure for that handoff. Schema 15 supports the change. Resume the team on the updated installation at a planned checkpoint to refresh the watchdog and delivery process together.
+
 - Delivery-enabled watchdogs check recorded obligation deadlines between full scans. A due checkpoint wakes its owner. A checkpoint still outstanding one runner interval later goes to the escalation role. Restarted runners reuse the durable notices.
 
 - Role startup and recovery instructions now cover background job exits. Blocker handoffs ask the launcher to check the assignment and referenced approvals before requesting a decision.

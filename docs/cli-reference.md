@@ -311,6 +311,8 @@ Bare `watchdog` reports findings. A delivery-enabled `watchdog run --once` or `w
 
 Paused watchdog runners remain non-terminal, preserve the last finding summary, suppress repeated findings from that runner, and surface review-due reminders through single-shot `tmux-team watchdog`. Use `watchdog stop` when the runner should end.
 
+Use `inbox complete NOTICE --resolved-by EVIDENCE_MESSAGE --summary "Verified result"` after checking the evidence for a native pickup alert. The watchdog keeps the original in its report and `trace ORIGINAL` shows why it stopped generating pickup pressure. [Delivery notice handling](receiving-and-hooks.md)
+
 For an active or blocked obligation, `--next-update-in` records the checkpoint the runner can act on. A delivery-enabled runner checks on its five-second delivery poll and on each full scan. After any configured `--obligation-grace-seconds`, it queues one reminder to the obligation owner. If the same deadline is still outstanding one runner interval after enqueue, it queues one escalation to `--notify-role` or the owner's supervisor when that is a different configured role. An inbox acknowledgement alone leaves the deadline outstanding. Updating the deadline, pausing or finishing the obligation retires unclaimed notices for the old deadline. Active outcome supervision can reuse the same notices as it follows the reporting line.
 
 ## Pane Supervision

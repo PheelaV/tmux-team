@@ -20,6 +20,19 @@ def message_trace(store: Store, context: PolicyContext, message_id: str) -> dict
         raise ValueError(f"Could not read message trace: {exc}") from exc
 
 
+def authorize_message_read(conn, store, context, row, version=SCHEMA_VERSION):
+    own_handoff = (
+        version >= 15
+        and context.actor == row["sender"]
+        and context.actor in store.config.roles
+        and conn.execute(
+            "SELECT 1 FROM wake_requests WHERE message_id=? AND delivery_actor IS NOT NULL", (row["id"],)
+        ).fetchone()
+    )
+    if not own_handoff:
+        authorize(store.config, context, "inbox.list", role=row["recipient"])
+
+
 def read_trace(conn: sqlite3.Connection, store: Store, context: PolicyContext, message_id: str) -> dict:
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     if version > SCHEMA_VERSION:
@@ -27,16 +40,7 @@ def read_trace(conn: sqlite3.Connection, store: Store, context: PolicyContext, m
     row = conn.execute("SELECT * FROM messages WHERE id=?", (message_id,)).fetchone()
     if row is None:
         raise ValueError(f"Unknown message: {message_id}")
-    own_handoff = (
-        version >= 15
-        and context.actor == row["sender"]
-        and context.actor in store.config.roles
-        and conn.execute(
-            "SELECT 1 FROM wake_requests WHERE message_id=? AND delivery_actor IS NOT NULL", (message_id,)
-        ).fetchone()
-    )
-    if not own_handoff:
-        authorize(store.config, context, "inbox.list", role=row["recipient"])
+    authorize_message_read(conn, store, context, row, version)
     keys = (
         "id",
         "sender",
@@ -58,7 +62,7 @@ def read_trace(conn: sqlite3.Connection, store: Store, context: PolicyContext, m
         }
         for event in conn.execute(
             """SELECT * FROM events WHERE ref_id=? AND
-               (type LIKE 'message.%' OR type LIKE 'review.%' OR type='delivery.feedback_queued') ORDER BY id""",
+               (type LIKE 'message.%' OR type LIKE 'review.%' OR type IN ('delivery.feedback_queued','delivery.pickup_reconciled')) ORDER BY id""",
             (message_id,),
         )
     ]

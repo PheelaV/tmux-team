@@ -655,6 +655,9 @@ def build_parser() -> argparse.ArgumentParser:
     inbox_complete.add_argument("--role", help=f"Role inbox; defaults to --actor or ${ROLE_ENV}")
     inbox_complete.add_argument("--status", default="done")
     inbox_complete.add_argument("--summary", default="")
+    inbox_complete.add_argument(
+        "--resolved-by", metavar="MESSAGE", help="Resolve a delivery notice with a verified result or accepted handoff"
+    )
     inbox_complete_body = inbox_complete.add_mutually_exclusive_group()
     inbox_complete_body.add_argument("--body", help="Detailed result text, or '-' to read stdin")
     inbox_complete_body.add_argument("--body-file", help="Path to detailed result text")
@@ -2137,6 +2140,7 @@ def cmd_inbox(args: argparse.Namespace, service: TeamService, conn) -> int:
             reply_to_sender=args.reply_to_sender,
             reply_wake=not args.reply_no_notify,
             allow_open_todos=args.allow_open_todos,
+            resolved_by=args.resolved_by,
             actor=args.actor,
         )
         print(message_one_line(result.message))
@@ -2511,6 +2515,7 @@ def cmd_watchdog_run(args: argparse.Namespace, store: Store, service: TeamServic
                     delivery_method=effective_delivery,
                     description=effective_description,
                     goal=effective_goal,
+                    interval_seconds=effective_interval,
                 )
                 if pressure:
                     print(pressure)
@@ -2543,6 +2548,29 @@ def cmd_watchdog_run(args: argparse.Namespace, store: Store, service: TeamServic
         reviewer.shutdown()
 
 
+def filter_pickup_pressure(conn, findings, feedback_cutoff):
+    """Keep reports intact and decide which pending handoffs still need a wake."""
+    pickup_kinds = ("unclaimed_pending", "urgent_pending")
+    ids = [finding["ref"] for finding in findings if finding["kind"] in pickup_kinds]
+    if not ids:
+        return findings
+    pending = {
+        row[0]
+        for row in conn.execute(
+            """SELECT m.id FROM messages m LEFT JOIN wake_requests w ON w.message_id=m.id
+               LEFT JOIN messages f ON f.id=w.feedback_id AND w.delivery_actor IS NOT NULL
+               WHERE m.id IN (SELECT value FROM json_each(?)) AND m.state IN ('queued','notified','retrying')
+               AND (f.id IS NULL OR w.last_error IS NOT NULL OR w.due IS NOT NULL OR (
+                    NOT EXISTS (SELECT 1 FROM events e WHERE e.ref_id=m.id AND e.type='delivery.pickup_reconciled'
+                                AND json_extract(e.payload_json,'$.notice')=f.id)
+                    AND (m.priority='urgent' OR f.state='completed' OR f.created_at<=?)
+               ))""",
+            (json.dumps(ids), feedback_cutoff),
+        )
+    }
+    return [f for f in findings if f["kind"] not in pickup_kinds or f["ref"] in pending]
+
+
 def deliver_watchdog_pressure(
     service: TeamService,
     conn,
@@ -2554,48 +2582,64 @@ def deliver_watchdog_pressure(
     delivery_method: str,
     description: str | None,
     goal: str | None,
+    interval_seconds: int,
 ) -> str:
     if not findings or delivery_method.strip().lower() in ("", "none", "report-only"):
         return ""
     recipient = watchdog_notify_target(service.store, conn, scope_role=scope_role, notify_role=notify_role)
     correlation_key = watchdog_pressure_correlation_key(name, scope_role, recipient)
     sender = f"watchdog:{name}"
-    outgoing = Outgoing(
-        sender,
-        recipient,
-        watchdog_pressure_priority(findings),
-        watchdog_pressure_summary(findings),
-        watchdog_pressure_body(name=name, findings=findings, scope_role=scope_role, description=description, goal=goal),
-        force=True,
-        notify_method=delivery_method,
-        correlation_key=correlation_key,
-    )
-    prepared = service.prepare_message(conn, outgoing, sender, linked=True)
-    with message_transaction(conn) as exports:
-        duplicates = service.store.find_duplicate_messages(
-            conn, recipient=recipient, summary="", correlation_key=correlation_key, limit=-1
+    cutoff = (datetime.now(UTC) - timedelta(seconds=interval_seconds)).isoformat(timespec="seconds")
+    findings = filter_pickup_pressure(conn, findings, cutoff)
+    while True:
+        if not findings:
+            return ""
+        outgoing = Outgoing(
+            sender,
+            recipient,
+            watchdog_pressure_priority(findings),
+            watchdog_pressure_summary(findings),
+            watchdog_pressure_body(
+                name=name, findings=findings, scope_role=scope_role, description=description, goal=goal
+            ),
+            force=True,
+            notify_method=delivery_method,
+            correlation_key=correlation_key,
         )
-        active_ids = {row["id"] for row in duplicates}
-        urgent = {(f["kind"], f["ref"]) for f in findings if f["severity"] == "urgent" and f["ref"] not in active_ids}
-        if not duplicates:
-            conn.execute("DELETE FROM watchdog_urgent_findings WHERE pressure_group=?", (correlation_key,))
-        recorded = {
-            tuple(row)
-            for row in conn.execute(
-                "SELECT kind,ref FROM watchdog_urgent_findings WHERE pressure_group=?", (correlation_key,)
+        prepared = service.prepare_message(conn, outgoing, sender, linked=True)
+        with message_transaction(conn) as exports:
+            # A sender may reconcile a pickup while the creation hooks are running.
+            current = filter_pickup_pressure(conn, findings, cutoff)
+            if current != findings:
+                findings = current
+                continue
+            duplicates = service.store.find_duplicate_messages(
+                conn, recipient=recipient, summary="", correlation_key=correlation_key, limit=-1
             )
-        }
-        if duplicates and not (urgent - recorded):
-            duplicate = duplicates[0]
-            return (
-                f"pressure_skipped: active message {duplicate['id']} state={duplicate['state']} "
-                f"to={recipient} correlation_key={correlation_key}"
+            active_ids = {row["id"] for row in duplicates}
+            urgent = {
+                (f["kind"], f["ref"]) for f in findings if f["severity"] == "urgent" and f["ref"] not in active_ids
+            }
+            if not duplicates:
+                conn.execute("DELETE FROM watchdog_urgent_findings WHERE pressure_group=?", (correlation_key,))
+            recorded = {
+                tuple(row)
+                for row in conn.execute(
+                    "SELECT kind,ref FROM watchdog_urgent_findings WHERE pressure_group=?", (correlation_key,)
+                )
+            }
+            if duplicates and not (urgent - recorded):
+                duplicate = duplicates[0]
+                return (
+                    f"pressure_skipped: active message {duplicate['id']} state={duplicate['state']} "
+                    f"to={recipient} correlation_key={correlation_key}"
+                )
+            pending = service.persist_message(conn, prepared, exports)
+            conn.executemany(
+                "INSERT OR IGNORE INTO watchdog_urgent_findings VALUES(?,?,?)",
+                ((correlation_key, kind, ref) for kind, ref in urgent - recorded),
             )
-        pending = service.persist_message(conn, prepared, exports)
-        conn.executemany(
-            "INSERT OR IGNORE INTO watchdog_urgent_findings VALUES(?,?,?)",
-            ((correlation_key, kind, ref) for kind, ref in urgent - recorded),
-        )
+        break
     result = service.finish_send(conn, pending, sender, allow_inactive=False)
     line = (
         f"pressure: {result.message.id} state={result.message.state} "

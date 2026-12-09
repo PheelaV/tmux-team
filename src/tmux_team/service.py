@@ -21,6 +21,7 @@ from .store import (
     role_notify_method,
     utc_now,
 )
+from .trace import authorize_message_read
 
 
 @dataclass(frozen=True)
@@ -467,8 +468,12 @@ class TeamService:
         reply_wake=True,
         actor=None,
         allow_open_todos=False,
+        resolved_by: str | None = None,
     ) -> CompleteMessageResult:
-        arguments = json.dumps([status, summary, reply_to_sender, reply_wake if reply_to_sender else False])
+        options = [status, summary, reply_to_sender, reply_wake if reply_to_sender else False]
+        if resolved_by is not None:
+            options.append(resolved_by)
+        arguments = json.dumps(options)
         request = hashlib.sha256(arguments.encode()).hexdigest()
         row = self.store._message_for_role(conn, role, message_id)
         prior = self.completion_receipt(conn, row, request)
@@ -522,6 +527,8 @@ class TeamService:
             ).fetchone():
                 raise ValueError("Record a review decision for this assignment")
             row = self.store.complete_message(conn, role, message_id, status, summary, after_commit=exports)
+            if resolved_by is not None:
+                self.record_pickup_resolution(conn, row, resolved_by, actor or role, exports)
             if prepared:
                 reply = self.persist_message(conn, prepared, exports)
             conn.execute(
@@ -532,6 +539,38 @@ class TeamService:
         if reply:
             reply = self.finish_send(conn, reply, actor or role)
         return CompleteMessageResult(row, reply, skipped)
+
+    def record_pickup_resolution(self, conn, notice, evidence_id, actor, exports):
+        original = conn.execute(
+            """SELECT m.* FROM wake_requests w JOIN messages m ON m.id=w.message_id
+               WHERE w.message_id=? AND w.feedback_id=? AND w.delivery_actor IS NOT NULL AND m.sender=?""",
+            (notice["related_to"], notice["id"], notice["recipient"]),
+        ).fetchone()
+        if notice["message_kind"] != "delivery_notice" or original is None or notice["result_status"] != "done":
+            raise ValueError("--resolved-by requires successful completion of a native delivery notice")
+        evidence = conn.execute("SELECT * FROM messages WHERE id=?", (evidence_id,)).fetchone()
+        if (
+            evidence is None
+            or evidence_id in (notice["id"], original["id"])
+            or evidence["message_kind"] == "delivery_notice"
+        ):
+            raise ValueError("Choose a separate result or accepted handoff as pickup evidence")
+        authorize_message_read(conn, self.store, self.context, evidence)
+        if evidence["state"] not in ("acknowledged", "completed"):
+            raise ValueError("Pickup evidence must be an acknowledged or completed message")
+        if original["supervised_task"] and evidence["supervised_task"]:
+            if evidence["supervised_task"] != original["supervised_task"]:
+                raise ValueError("Pickup evidence belongs to another supervised task")
+        elif not {evidence["sender"], evidence["recipient"]}.intersection((original["sender"], original["recipient"])):
+            raise ValueError("Unlinked pickup evidence must involve a participant in the original handoff")
+        self.store.record_event(
+            conn,
+            "delivery.pickup_reconciled",
+            actor,
+            original["id"],
+            {"notice": notice["id"], "resolved_by": evidence_id},
+            after_commit=exports,
+        )
 
     def notify_role(
         self,

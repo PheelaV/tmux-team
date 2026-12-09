@@ -69,6 +69,16 @@ Native multi-role bootstrap and resume start delivery in the existing Codex cont
 
 After two failed attempts, a terminal delivery error, a recipient becoming inactive before pickup, or five minutes without pickup after a submitted wake, the sender gets one linked inbox notice. The original assignment stays available. Inspect its current state before retrying or reassigning it. The dashboard keeps recovered failures in history. A stale delivery heartbeat with outstanding handoffs appears in its alerts.
 
+When you verify that another message contains the result or that a replacement owner has accepted the work, claim the delivery notice and record that message as evidence.
+
+```bash
+tmux-team inbox complete "$NOTICE" --resolved-by "$EVIDENCE_MESSAGE" --summary "Verified the recipient's replay"
+```
+
+Use an acknowledged or completed message you can trace. Messages with known task roots must share a root. When either root is missing, the evidence must involve a participant in the original handoff. `trace ORIGINAL` records the disposition and both message IDs. Completing the notice with an ordinary summary records only its closure.
+
+For an outstanding pickup after a successful wake, the periodic watchdog gives the sender one runner interval from creation of the delivery notice to respond. An urgent handoff or an explicitly closed notice without evidence can receive pressure at the next scan. Once evidence is recorded, an unclaimed original remains in the watchdog report while its duplicate pickup wake is suppressed. Transport errors, review deadlines, and obligation checkpoints retain their own checks.
+
 Other structured sends retain direct delivery and watchdog retry. The retry delay starts at five seconds and doubles to a five-minute cap. Retries wait while a role is paused.
 
 At startup the control plane adopts outstanding native handoffs from an older installation. Existing wake attempts, retry times and successful submissions carry forward.

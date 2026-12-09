@@ -223,6 +223,8 @@ In a hierarchy-enabled team, send new work to your manager, direct reports, or c
 
 After a disconnected completion, retry with the same result and reply options. For a native role-to-role handoff, the control plane delivers the wake independently of watchdog supervision. Keep the message ID. On a delivery or missed-pickup notice, trace that assignment, then retry, reassign or escalate according to its current state. The sender owns that decision.
 
+If the result has already arrived or another owner has accepted the handoff, verify the evidence message and complete the delivery notice with `inbox complete NOTICE --resolved-by EVIDENCE_MESSAGE --summary "Verified result or handoff"`. The original trace records the disposition, and the periodic watchdog stops duplicating that pickup alert.
+
 Complete delegated work with `tmux-team inbox complete ... --reply-to-sender` so the sender receives a normal durable completion notice. Do not also send the same result as a new task; send another message only when it represents genuinely separate follow-up work. Do not use completion replies for pure bookkeeping that would create reply loops.
 
 If a delegated result affects the team goal, stable commit, blocker state, external run state, or operator-visible outcome, relay it to the orchestrator. Follow configured reporting lines or complete the issuer's active task with `--reply-to-sender`.
