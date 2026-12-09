@@ -17,6 +17,7 @@ The launching Codex thread receives external decisions and final handoffs. The t
 - Route worker evidence through its supervisor. The orchestrator or operator records a blocker or decision milestone when outside input is needed and a team completion milestone for the final outcome. A queue receipt and a human decision are distinct events.
 - Link a blocker and its answer to the supervised assignment. An unanswered queued handoff gets one checkpoint reminder in active mode. Final team completion for supervised work references the closed root after all its assignments, obligations and required reviews are settled.
 - Submit inbox corrections with current permissions. When the wake is denied after enqueue, retain the message ID and let the team-wide delivery watchdog retry the socket transport.
+- Native role-to-role sends use the control-plane queue even with supervision off. The sender receives a linked failure or missed-pickup notice and owns resolving the original assignment.
 - Resolve the supported local ACP adapters: Cursor `agent acp`, Codex `codex-acp`, and Claude Code `claude-agent-acp`.
   Keep provider credentials and global permissions external.
 
@@ -192,6 +193,8 @@ The orchestrator should avoid becoming a serial bottleneck for safe prep work.
 ## Watchdog Runners
 
 Before parking, record time-bound follow-ups in role-owned obligations. Reuse the same obligation for updates, a dated review while paused, and closure evidence. The orchestrator owns outstanding acceptance across workstreams. Ordinary one-shot work stays in its inbox task.
+
+For a running job, verify the success and failure actions before parking. Keep the owner and a fallback checkpoint in the obligation. Before an operator escalation, cite any existing decision that covers the action or identify the missing authority or information and its owner.
 
 Bootstrap supplies a five-minute team-wide delivery runner when an orchestrator has teammates, unless the operator requested `--no-watchdog`. During review verify the last tick and trace any due wake retries against their original message IDs. Route corrections from control to the orchestrator and only the affected owners. Record confirmed actions in a milestone.
 

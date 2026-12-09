@@ -18,6 +18,8 @@ from tmux_team.bootstrap import bootstrap_team
 from tmux_team.cli import main as cli
 from tmux_team.config import load_config
 from tmux_team.lifecycle import resume_team
+from tmux_team.native_delivery import delivery_tick
+from tmux_team.service import TeamService
 from tmux_team.store import Store
 
 
@@ -70,6 +72,8 @@ def scenario(root: Path) -> None:
         with (
             patch("tmux_team.bootstrap.wait_for_app_server"),
             patch("tmux_team.bootstrap.wait_for_role_thread", side_effect=list(roles)),
+            # Drive the delivery loop below to inject one deterministic transport failure.
+            patch("tmux_team.bootstrap.permission_monitor_command", return_value=[sys.executable, "-V"]),
         ):
             bootstrap_team(
                 project_root=project,
@@ -89,7 +93,7 @@ def scenario(root: Path) -> None:
                 role_yolo=False,
                 role_profile=None,
                 dry_run=False,
-                start_watchdog=False,  # Drive the failed wake and its retry explicitly below.
+                start_watchdog=False,
                 role_worktrees={"collector": collector},
             )
         with config_file.open("a") as stream:
@@ -110,13 +114,19 @@ def scenario(root: Path) -> None:
                 "--criterion",
                 "check.py passes",
             ).split()[0]
-        with closing(store.connect()) as conn:
+        with (
+            closing(store.connect()) as conn,
+            patch("tmux_team.store.submit_app_server_wake", side_effect=AppServerError("offline")),
+        ):
+            conn.commit()
+            assert delivery_tick(TeamService(store), conn)
             assert conn.execute("SELECT last_error FROM wake_requests WHERE message_id=?", (task,)).fetchone()[0]
             conn.execute("UPDATE wake_requests SET due='2000' WHERE message_id=?", (task,))
             conn.commit()
         with patch("tmux_team.store.submit_app_server_wake", side_effect=wake):
-            command("operator", "watchdog", "run", "--once", "--delivery", "app-server-turn")
             with closing(store.connect()) as conn:
+                conn.commit()
+                assert delivery_tick(TeamService(store), conn)
                 assert tuple(
                     conn.execute("SELECT attempts,due FROM wake_requests WHERE message_id=?", (task,)).fetchone()
                 ) == (2, None)

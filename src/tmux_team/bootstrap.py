@@ -38,10 +38,11 @@ from .config import (
 )
 from .dispatcher import bind_dispatcher
 from .display import watchdog_runner_display_state
+from .native_delivery import heartbeat
 from .service import TeamService
 from .store import Store
 
-ROLE_CONTRACT_VERSION = "2026-11-19.2"
+ROLE_CONTRACT_VERSION = "2026-12-09.1"
 TEAM_WATCHDOG = "team-supervision"
 DEFAULT_ROLES = ("orchestrator", "implementer", "collector", "trainer")
 DEFAULT_AGENT_LAYOUT = "grouped"
@@ -466,11 +467,13 @@ def bootstrap_team(
     bound_store = Store(load_config(config_path))
     with closing(bound_store.connect()) as conn:
         bound_store.sync_roles(conn, bound_store.config.roles.values())
+        if runtime.uses_app_server and len(roles) > 1:
+            heartbeat(conn)
     write_role_scratchpads(config_path, initial_goal=goal)
 
     if start_dashboard:
         ensure_dashboard_pane(tmux_bin, operator_pane, project_root, config_path)
-    if managed or (runtime.uses_app_server and start_dashboard):
+    if runtime.uses_app_server and (len(roles) > 1 or managed or start_dashboard):
         target = f"{session}:{DEFAULT_APP_SERVER_WINDOW}" if start_app_server else None
         run(
             permission_monitor_command(
@@ -589,7 +592,9 @@ def dry_run_tmux_commands(
         commands.extend(label_role_pane_commands(tmux_bin, pane, role))
         if agent_layout == "grouped" and index > 0:
             commands.extend(select_tiled_layout_commands(tmux_bin, session, agents_window))
-    if any(o.balanced for o in role_launch_options.values()) or (agent_runtime == "codex" and start_dashboard):
+    if agent_runtime == "codex" and (
+        len(role_bindings) > 1 or start_dashboard or any(o.balanced for o in role_launch_options.values())
+    ):
         target = f"{session}:{DEFAULT_APP_SERVER_WINDOW}" if start_app_server else None
         commands.append(
             permission_monitor_command(
@@ -1806,6 +1811,9 @@ def supervision_guidance(role: str) -> str:
         "Start or update one obligation with its goal and next update. For an external decision, pause it with "
         "a reason and review time. Close it with evidence when resolved. Keep one-shot steps as inbox todos.\n"
         "Link the action with obligation start --task MESSAGE --next-update-in DURATION. "
+        "Before parking on a running process, verify that its exit will trigger the next authorized step on success "
+        "and return the failing step to its owner on error. Record the owner and fallback checkpoint. "
+        "If an exit trigger is unavailable, keep an owner watching the process through its exit. "
         "Keep investigating safe alternatives while a risky action is on hold.\n"
     )
     if role == "orchestrator":
@@ -1813,8 +1821,10 @@ def supervision_guidance(role: str) -> str:
             "After delegating across roles, own the outstanding integration or acceptance checkpoint. "
             "Use send --related-to MESSAGE for child assignments. Use supervision wait for a confirmed external "
             "dependency and supervision close with acceptance evidence for a finished outcome. "
-            "Verify a delivery watchdog covers it and has ticked. If coverage is missing, coordinate with "
-            "tt-control to restore it and retry existing wakes. Respect an operator's decision to pause supervision. "
+            "Trace any returned handoff notice and resolve failed delivery or missed pickup yourself. "
+            "Check the delivery watchdog for unattended work when supervision is enabled. "
+            "Check the assignment and its referenced decisions before escalating. If a recorded decision covers "
+            "the action, cite it and continue. Otherwise name the precise missing authority or information and who owns it. "
             "When work needs an external decision, record one `milestone add --team --kind blocker` with the exact "
             "question, evidence and --ref ASSIGNMENT before parking. At final handoff use --team --kind completion "
             "--ref CLOSED_ROOT. Verify the "

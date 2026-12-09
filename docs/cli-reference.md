@@ -504,7 +504,7 @@ An operator or orchestrator milestone of kind `blocker` or `decision` sends one 
 
 The milestone and its handoff intent commit together in SQLite. A native Codex queue receipt appears as `queued`. An offline or inaccessible endpoint leaves the notice `pending` for a team-wide delivery watchdog. If a receipt is lost, the watcher checks the destination queue and recent turns before reporting it as `uncertain`. An operator can run `operator retry-dispatch <notice-uuid>` immediately. Use `--confirmed-absent` only after checking the original thread for that notice ID. The dashboard and verbose status flag outstanding handoffs.
 
-While a team-wide delivery runner is active, it checks every five seconds for due retries after socket permission failures. This lets a sandboxed sender enqueue work with its existing permissions and lets the runner deliver it. The regular supervision interval still controls obligation checks. A decision notice includes the local inbox command for relaying the owner's answer to the orchestrator and its correlation key.
+Native role-to-role sends use the control-plane delivery queue independently of the watchdog. Other sends can use the delivery watchdog's five-second check for due socket permission retries. A decision notice includes the local inbox command for relaying the owner's answer to the orchestrator and its correlation key. [Native delivery and pickup](receiving-and-hooks.md#native-handoffs)
 
 Binding a thread sends future handoffs. Use `retry-dispatch` on an individual `unbound` notice to forward it after binding. Rebinding supersedes still-pending notices for the previous destination. Milestones recorded before the upgrade are historical and require a fresh handoff if still actionable.
 

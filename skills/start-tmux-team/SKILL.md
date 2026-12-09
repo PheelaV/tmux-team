@@ -186,7 +186,7 @@ claimed work.
 
 Submit control corrections using the ordinary `send` command with current permissions. If it returns a message ID and a socket error, the inbox entry is durable. Trace that ID and let the team delivery watchdog retry its wake. Asking for elevated socket access before enqueue can leave the entire correction waiting on a prompt.
 
-Before parking on a human decision, the orchestrator records `milestone add --team --kind blocker --summary "…"` with the decision and evidence. For final handoff use `--team --kind completion`. Check the printed dispatcher receipt. Keep the gated obligation open for the owner's answer. If delivery is unbound or uncertain, involve tt-control and inspect `operator show`.
+Before asking the operator, check the assignment and referenced decisions. Relay an existing answer with its reference when it covers the same action and scope. Otherwise name the missing authority or information and its owner in `milestone add --team --kind blocker --summary "…"`. For final handoff use `--team --kind completion`. Check the printed dispatcher receipt. Keep the gated obligation open for the owner's answer. If delivery is unbound or uncertain, involve tt-control and inspect `operator show`.
 
 After dispatching delegated work, end the current turn and rely on the configured
 wake transport. Do not shell-poll `inbox next`, sleep in a polling loop, or keep a
@@ -221,7 +221,7 @@ tmux-team milestone add --kind routing --summary "Team started" --team
 
 In a hierarchy-enabled team, send new work to your manager, direct reports, or configured peers. Return delegated results with `--reply-to-sender`. When an inbox task names a reviewer, use `review submit <task-id> --candidate <full-sha-or-digest>` after claiming it. The reviewer checks the criterion and uses `review decide` with the same candidate, evidence, and an `accept` or `changes` verdict. Complete the original task after acceptance. The operator can inspect the history with `review show`.
 
-After a disconnected completion, retry with the same result and reply options. A delivery-enabled watchdog runner retries failed structured wakes. Reuse the existing inbox item when investigating a stalled handoff.
+After a disconnected completion, retry with the same result and reply options. For a native role-to-role handoff, the control plane delivers the wake independently of watchdog supervision. Keep the message ID. On a delivery or missed-pickup notice, trace that assignment, then retry, reassign or escalate according to its current state. The sender owns that decision.
 
 Complete delegated work with `tmux-team inbox complete ... --reply-to-sender` so the sender receives a normal durable completion notice. Do not also send the same result as a new task; send another message only when it represents genuinely separate follow-up work. Do not use completion replies for pure bookkeeping that would create reply loops.
 
@@ -236,6 +236,8 @@ Use `tmux-team pane capture <role> --lines N --offset N` to inspect live pane ou
 Use `tmux-team watchdog` for report-only durable-state checks. Use delivery-enabled `watchdog run --once` or `watchdog start` when findings should create durable inbox pressure and wake a role. Runners are visible panes in `tt-watchdogs`, not role agents; change them with `watchdog update/pause/resume/stop`.
 
 Before parking with a promised follow-up, look up the owner's obligations. Record the next update or pause with a review time, then close the obligation with evidence. After fan-out, the orchestrator owns any remaining integration checkpoint. Bootstrap supplies one team-wide delivery runner unless the operator opts out with `--no-watchdog`. During a supervision review, check its scope, delivery method and last tick. Trace missed replies by their existing message IDs. Send a correction through the orchestrator to the affected owners, then verify the receipts and record the outcome in a milestone.
+
+For a background job, verify that exit will start the next authorized step or return the failing step to its owner. Record the owner and a fallback checkpoint. If exit notification is unavailable, keep an owner watching through exit.
 
 Carry parent message IDs with `send --related-to` and `obligation start --task MESSAGE --next-update-in DURATION`. Keep an investigator on safe next steps during a hold. The accountable supervisor records a genuine external dependency with `supervision wait` and closes the outcome with evidence. Use result milestones for intermediate work. Private improvement drafts are advisory and require the operator's signed decision on the exact revision.
 

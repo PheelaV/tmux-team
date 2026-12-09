@@ -61,7 +61,17 @@ Once verification passes, a consistent SQLite backup contains the inbox history 
 
 ## Wake-Up
 
-Each queued task sent with wake delivery has a SQLite wake request. A delivery-enabled visible watchdog runner retries due structured wakes in its scope, including its own escalation to the responsible role. The delay starts at five seconds and doubles to a five-minute cap. Actual retry timing also depends on the runner interval. A two-minute lease makes an interrupted attempt retryable by a later tick. An uncertain external submission can ring the same inbox twice. Claiming still operates on one durable message. Quiet sends have no wake request, and retries wait while a role is paused.
+Each queued task sent with wake delivery has a SQLite wake request. A two-minute lease makes an interrupted attempt retryable. An uncertain external submission can ring the same inbox twice. Claiming still operates on one durable message. Quiet sends have no wake request.
+
+### Native handoffs
+
+Native multi-role bootstrap and resume start delivery in the existing Codex control-plane pane, including with `--no-dashboard --no-watchdog`. For an active native recipient, a native sender commits the message and wake together. The control plane checks the queue every two seconds. It runs the configured notification hooks and submits the wake against the recipient's current binding. `trace MESSAGE` shows the transport receipt and the separate claim or acknowledgement.
+
+After two failed attempts, a terminal delivery error, a recipient becoming inactive before pickup, or five minutes without pickup after a submitted wake, the sender gets one linked inbox notice. The original assignment stays available. Inspect its current state before retrying or reassigning it. The dashboard keeps recovered failures in history. A stale delivery heartbeat with outstanding handoffs appears in its alerts.
+
+Other structured sends retain direct delivery and watchdog retry. The retry delay starts at five seconds and doubles to a five-minute cap. Retries wait while a role is paused.
+
+At startup the control plane adopts outstanding native handoffs from an older installation. Existing wake attempts, retry times and successful submissions carry forward.
 
 Run `tmux-team watchdog run --once --delivery app-server-turn` for a single recovery tick or keep a visible delivery-enabled runner active. A bare watchdog check reports findings. Aged wake-requested tasks produce `unclaimed_pending` findings, including normal priority. Pending reviews have their own deadline. With hierarchy enabled, a role-scoped escalation goes to its manager unless a notification target is configured. Verbose status shows the last wake attempt, the last recorded structured-runtime response, and the last task checkpoint separately. A runtime acknowledgement confirms transport activity.
 

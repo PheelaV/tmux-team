@@ -47,7 +47,8 @@ OBLIGATION_STATES = OBLIGATION_VISIBLE_STATES + ("done", "failed", "cancelled")
 TODO_STATES = ("open", "done", "superseded")
 WATCHDOG_RUNNER_STATES = ("running", "paused", "stopped", "failed")
 PRIORITY_ORDER = {"urgent": 0, "high": 1, "normal": 2, "low": 3}
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
+NATIVE_DELIVERY_STALE_SECONDS = 60
 AfterCommit = list[Callable[[], None]]
 
 
@@ -203,6 +204,9 @@ class Store:
               last_error TEXT
             );
             CREATE INDEX IF NOT EXISTS idx_wakes_due ON wake_requests(due);
+            CREATE TABLE IF NOT EXISTS native_delivery (
+              singleton INTEGER PRIMARY KEY CHECK(singleton=1), heartbeat TEXT NOT NULL
+            );
 
             CREATE TABLE IF NOT EXISTS notifications (
               id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -336,6 +340,8 @@ class Store:
         )
         conn.execute("BEGIN IMMEDIATE")
         self._ensure_column(conn, "notifications", "attempt", "INTEGER")
+        self._ensure_column(conn, "wake_requests", "delivery_actor", "TEXT")
+        self._ensure_column(conn, "wake_requests", "feedback_id", "TEXT REFERENCES messages(id)")
         for table in ("messages", "obligations"):
             self._ensure_column(conn, table, "supervised_task", "TEXT REFERENCES supervised_tasks(task)")
             conn.execute(f"CREATE INDEX IF NOT EXISTS idx_{table}_supervised_task ON {table}(supervised_task)")
@@ -2866,7 +2872,7 @@ def normalize_summary(summary: str) -> str:
 
 def normalize_message_kind(value: str) -> str:
     normalized = value.strip().lower().replace("-", "_")
-    if normalized not in ("task", "completion_notice", "notice"):
+    if normalized not in ("task", "completion_notice", "notice", "delivery_notice"):
         raise ValueError(f"Invalid message kind: {value}")
     return normalized
 

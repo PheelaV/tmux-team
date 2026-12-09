@@ -6,6 +6,8 @@ These are product constraints, not implementation suggestions.
 
 The dispatching conversation owns the return address. The control pane supervises the team and can run in a separate conversation. Bootstrap records the launching thread before dispatching work.
 
+Native role-to-role delivery and feedback to the sender must work while watchdog supervision is off. A submitted wake is a transport receipt. A recipient claim or acknowledgement establishes pickup.
+
 - Bootstrap names its runtime-matched operator-agent window `tt-control`: Codex for Codex teams, Toad for ACP teams.
 - It is not a managed role agent.
 - It is not a delivery target for `tmux-team send`.
