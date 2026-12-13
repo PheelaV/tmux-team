@@ -3507,6 +3507,7 @@ can_notify = ["orchestrator"]
         for provider, command in (
             ("codex", "codex-acp"),
             ("claude", "claude-agent-acp"),
+            ("kimi", "kimi acp"),
         ):
             with self.subTest(provider=provider):
                 code, out, err = self.run_main(

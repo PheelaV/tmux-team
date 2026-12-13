@@ -5,7 +5,7 @@ import os
 import shutil
 from pathlib import Path
 
-PROVIDERS = ("codex", "cursor", "claude")
+PROVIDERS = ("codex", "cursor", "claude", "kimi")
 
 
 def parse_args() -> argparse.Namespace:
@@ -13,7 +13,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--providers",
         default="codex",
-        help="Comma-separated codex,cursor,claude or all; default: codex",
+        help=f"Comma-separated {','.join(PROVIDERS)} or all; default: codex",
     )
     return parser.parse_args()
 
@@ -38,6 +38,8 @@ def provider_skill_root(provider: str, environ: dict[str, str] | None = None) ->
         return Path(env.get("CURSOR_HOME") or home / ".cursor") / "skills"
     if provider == "claude":
         return Path(env.get("CLAUDE_HOME") or home / ".claude") / "skills"
+    if provider == "kimi":
+        return Path(env.get("KIMI_CODE_HOME") or home / ".kimi-code").expanduser() / "skills"
     raise ValueError(f"unknown provider: {provider}")
 
 

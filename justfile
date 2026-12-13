@@ -115,8 +115,11 @@ live-demo-acp-bootstrap $provider=demo_provider $model=demo_model: require-uv
             command=claude-agent-acp
             effort="${effort:-medium}"
             ;;
+        kimi)
+            command="kimi acp"
+            ;;
         *)
-            echo "Unsupported ACP provider '$provider'. Choose cursor, codex, or claude." >&2
+            echo "Unsupported ACP provider '$provider'. Choose cursor, codex, claude, or kimi." >&2
             exit 2
             ;;
     esac
@@ -135,6 +138,9 @@ live-demo-acp-bootstrap $provider=demo_provider $model=demo_model: require-uv
     fi
     if [ -n "$fast" ]; then
         set -- "$@" --acp-fast "$fast"
+    fi
+    if [ -n "${LIVE_DEMO_ACP_MODE:-}" ]; then
+        set -- "$@" --acp-mode "$LIVE_DEMO_ACP_MODE"
     fi
     exec {{uv_run}} python scripts/live_demo_scenario.py "$@"
 

@@ -32,11 +32,11 @@ accepts wake requests over a private runtime Unix socket.
 Role agents remain visible in tmux.
 
 - Agents are not hidden background workers.
-- Each role has a live Codex TUI pane.
+- Each native Codex role has a live Codex TUI pane.
 - Each spawned Codex role must have the `start-tmux-team` skill available in its active `CODEX_HOME`.
-- Each role receives wake turns through Codex app-server, not through tmux keystrokes.
+- Each native Codex role receives wake turns through Codex app-server.
 
-ACP supports Cursor (`agent acp`), Codex (`codex-acp`), and Claude Code (`claude-agent-acp`).
+ACP supports Kimi Code (`kimi acp`), Cursor (`agent acp`), Codex (`codex-acp`), and Claude Code (`claude-agent-acp`).
 Provider authentication and permission policy remain external to tmux-team.
 - Balanced native Codex teams use the provider's workspace sandbox and automatic reviewer. The listener scopes itself to the managed thread bindings, logs decisions, and sends durable blocker reports through the reporting line. An escalation grants no authority to replay a denied action.
 - The durable task body lives in the `tmux-team` inbox, not in pane text.

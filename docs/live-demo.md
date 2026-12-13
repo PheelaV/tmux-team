@@ -22,11 +22,12 @@ Bootstrap opens the live Textual dashboard as a split next to `tt-control`, so t
 To start an ACP team, pass a provider and an adapter-advertised model. Set `TMUX_TEAM_RUN_LIVE_ACP=1` to enable provider calls.
 
 ```bash
-TMUX_TEAM_RUN_LIVE_ACP=1 just live-demo-acp-bootstrap cursor '<model-id>'
+TMUX_TEAM_RUN_LIVE_ACP=1 just live-demo-acp-bootstrap kimi '<model-id>'
 tmux attach -t tt-live-demo
 ```
 
-Pass `codex` or `claude` to run the same scenario through `codex-acp` or `claude-agent-acp`. Each adapter runs locally over stdio.
+Kimi Code uses `kimi acp` and the model alias advertised by the CLI. Pass `cursor`, `codex` or `claude` to run the
+same scenario through another local stdio adapter.
 
 ACP bootstrap intentionally defers the goal so the operator can attach before work starts. From another shell, start
 the durable scenario after the observer is ready:
@@ -42,7 +43,12 @@ seeded repository and role worktrees and verifies control-socket
 delivery plus exact provider-session sleep/resume. Toad must first establish each provider session; tmux-team then
 confirms the requested model before dispatching the durable scenario goal.
 
-Codex defaults to medium reasoning with fast mode off. Claude defaults to medium effort and accepts
+The Kimi Code demo copies the checkout's role skill into each disposable worktree and starts each ACP session in
+Kimi's `yolo` (Ask When Needed) mode. Routine operations run automatically, and Kimi can still ask about sensitive
+actions. Set `LIVE_DEMO_ACP_MODE=default` if you want to review routine requests. For thinking effort, Kimi uses the
+selected model's configured default unless `LIVE_DEMO_ACP_EFFORT` specifies an advertised `thinking` value.
+Codex defaults to medium reasoning with fast mode off.
+Claude defaults to medium effort and accepts
 `LIVE_DEMO_ACP_FAST=true` or `false` when the adapter
 advertises fast mode. For Cursor, choose an advertised model variant with the options
 you intend to test. Bootstrap confirms these options before sending the first startup prompt. Codex uses

@@ -13,6 +13,9 @@ class ACPProviderPreset:
 
 ACP_PROVIDER_PRESETS = {
     "cursor": ACPProviderPreset("agent acp", "Install Cursor Agent and run `agent login`."),
+    "kimi": ACPProviderPreset(
+        "kimi acp", "Install Kimi Code CLI, add `kimi` to PATH, and run `kimi login` or configure a provider."
+    ),
     "codex": ACPProviderPreset(
         "codex-acp",
         "Install with `npm install -g @agentclientprotocol/codex-acp` and authenticate Codex.",
@@ -34,14 +37,15 @@ def resolve_acp_provider(provider: str | None, command: str | None) -> tuple[str
     provider_name = (
         provider.strip().lower()
         if provider
-        else {"codex-acp": "codex", "claude-agent-acp": "claude"}.get(executable, "cursor")
+        else {"kimi": "kimi", "codex-acp": "codex", "claude-agent-acp": "claude"}.get(executable, "cursor")
     )
     preset = ACP_PROVIDER_PRESETS.get(provider_name)
     if preset is None:
-        raise ACPProviderError(f"unsupported ACP provider {provider_name!r}; choose cursor, codex, or claude")
+        supported = ", ".join(ACP_PROVIDER_PRESETS)
+        raise ACPProviderError(f"unsupported ACP provider {provider_name!r}; choose from {supported}")
     command_value = command_value or preset.command
     if executable in {"pool", "poolside"}:
-        raise ACPProviderError("the Poolside ACP command is unsupported; choose Cursor, Codex, or Claude Code")
+        raise ACPProviderError("the Poolside ACP command is unsupported; choose Cursor, Kimi, Codex, or Claude Code")
     return command_value, provider_name
 
 

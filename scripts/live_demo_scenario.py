@@ -13,6 +13,7 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
+from tmux_team.acp_providers import ACP_PROVIDER_PRESETS
 from tmux_team.acp_tui import send_control_request
 
 DEFAULT_ROOT = Path("/tmp/tmux-team-live-demo")
@@ -22,7 +23,7 @@ DEFAULT_REPO_REF = "v0.1.3"
 DEFAULT_REPO_COMMIT = "78602d1497a81f0e8e5026999585a65c1eea19b1"
 MARKER = ".tmux-team-live-demo-scenario"
 ROLES = ("orchestrator", "implementer", "collector")
-ACP_DEMO_EFFORT_IDS = {"codex": "reasoning_effort", "claude": "effort"}
+ACP_DEMO_EFFORT_IDS = {"codex": "reasoning_effort", "claude": "effort", "kimi": "thinking"}
 ACP_DEMO_FAST_IDS = {"codex": "fast-mode", "claude": "fast"}
 TARGET_TEST = "tests.test_store.StoreInboxTests.test_claim_next_prefers_urgent_over_older_normal_message"
 CORRELATION_KEYS = {
@@ -87,8 +88,9 @@ def parse_args() -> argparse.Namespace:
     bootstrap_parser.add_argument("--agent-runtime", choices=("codex", "acp"), default="codex")
     bootstrap_parser.add_argument("--acp-tui-bin", default="toad")
     bootstrap_parser.add_argument("--acp-agent-command", default="")
-    bootstrap_parser.add_argument("--acp-provider", default="cursor", choices=("cursor", "codex", "claude"))
+    bootstrap_parser.add_argument("--acp-provider", default="cursor", choices=ACP_PROVIDER_PRESETS)
     bootstrap_parser.add_argument("--acp-model", default="")
+    bootstrap_parser.add_argument("--acp-mode", default="", help="Override the provider's demo permission mode")
     bootstrap_parser.add_argument("--acp-effort", default="")
     bootstrap_parser.add_argument("--acp-fast", choices=("true", "false"), default="")
     bootstrap_parser.add_argument(
@@ -241,6 +243,7 @@ def bootstrap(root: Path, args: argparse.Namespace) -> None:
             args.acp_model,
             args.acp_effort,
             args.acp_fast,
+            mode=args.acp_mode,
         )
         command.extend(
             [
@@ -393,13 +396,13 @@ def verify_acp_demo_model(config_path: Path, model: str, *, timeout: float = 180
     print(f"ACP demo model: {model}")
 
 
-def acp_demo_initial_config(provider: str, model: str, effort: str, fast: str) -> tuple[str, ...]:
+def acp_demo_initial_config(provider: str, model: str, effort: str, fast: str, *, mode: str = "") -> tuple[str, ...]:
     if not model:
         raise ScenarioError("ACP live demo requires an explicit model")
     assignments = [f"model={model}"]
-    mode_values = {"codex": "agent-full-access", "claude": "bypassPermissions"}
-    if provider in mode_values:
-        assignments.append(f"mode={mode_values[provider]}")
+    mode = mode or {"codex": "agent-full-access", "claude": "bypassPermissions", "kimi": "yolo"}.get(provider, "")
+    if mode:
+        assignments.append(f"mode={mode}")
     if effort:
         config_id = ACP_DEMO_EFFORT_IDS.get(provider)
         if config_id is None:
@@ -444,20 +447,26 @@ def acp_option_value(options: object, config_id: str) -> object:
 
 
 def prepare_acp_demo_provider(metadata: dict[str, str], provider: str) -> None:
-    if provider != "claude":
-        return
-    settings = json.dumps({"permissions": {"defaultMode": "bypassPermissions"}}, indent=2) + "\n"
     worktrees = (metadata["project"], metadata["implementer_worktree"], metadata["collector_worktree"])
-    for worktree_value in worktrees:
-        worktree = Path(worktree_value)
-        path = worktree / ".claude" / "settings.local.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(settings, encoding="utf-8")
+    if provider == "kimi":
+        skill = Path(__file__).resolve().parents[1] / "skills" / "start-tmux-team"
+        entry = ".kimi-code/skills/start-tmux-team/"
+        for worktree in worktrees:
+            shutil.copytree(skill, Path(worktree) / entry, dirs_exist_ok=True)
+    elif provider == "claude":
+        settings = json.dumps({"permissions": {"defaultMode": "bypassPermissions"}}, indent=2) + "\n"
+        entry = ".claude/settings.local.json"
+        for worktree in worktrees:
+            path = Path(worktree) / entry
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(settings, encoding="utf-8")
+    else:
+        return
 
-    exclude_path = Path(git_output(Path(metadata["project"]), "rev-parse", "--git-path", "info/exclude"))
+    project = Path(metadata["project"])
+    exclude_path = project / git_output(project, "rev-parse", "--git-path", "info/exclude")
     exclude_path.parent.mkdir(parents=True, exist_ok=True)
     existing = exclude_path.read_text(encoding="utf-8") if exclude_path.exists() else ""
-    entry = ".claude/settings.local.json"
     if entry not in existing.splitlines():
         separator = "" if not existing or existing.endswith("\n") else "\n"
         exclude_path.write_text(existing + separator + entry + "\n", encoding="utf-8")
@@ -599,8 +608,12 @@ def verify(root: Path) -> None:
         require_sql_count_exact(
             conn,
             "messages",
-            "sender = 'watchdog:live-pressure' AND recipient = 'orchestrator' "
-            f"AND correlation_key = '{WATCHDOG_PRESSURE_CORRELATION}'",
+            "sender = 'watchdog:live-pressure' AND recipient = 'orchestrator' AND ("
+            f"correlation_key = '{WATCHDOG_PRESSURE_CORRELATION}' OR ("
+            "message_kind = 'notice' AND EXISTS ("
+            "SELECT 1 FROM obligations o WHERE o.role = messages.recipient "
+            "AND messages.correlation_key GLOB 'checkpoint/' || o.id || '/*/owner'"
+            ")))",
             1,
         )
         if not is_acp:
@@ -947,6 +960,11 @@ def write_acp_goal(root: Path, metadata: dict[str, Any], provider: str) -> None:
     - After dispatching delegated work, end the turn and rely on the control-socket wake. Do not poll `inbox next` or sleep in a polling loop.
     - Workers return each delegated result once with `inbox complete --reply-to-sender`; do not send the same result as a separate task.
     - For role tasks, omit `--notify-method`; recipient configuration selects control-socket delivery. The explicit `--delivery control-socket` above applies only to the watchdog command.
+
+    CLI usage:
+    - Use `tmux-team` directly from the assigned worktree. If specifying the config explicitly, put `--config PATH` before the subcommand.
+    - `tmux-team inbox next --role ROLE --auto-ack` claims and acknowledges the next task. If it reports no pending messages, park after checking any outstanding work.
+    - Use `tmux-team watchdog` for the one-shot read-only report.
 
     Useful target test command:
     uv run --with-editable . python -m unittest {TARGET_TEST}

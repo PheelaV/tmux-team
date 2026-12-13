@@ -412,7 +412,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     bootstrap.add_argument(
         "--acp-provider",
-        help="ACP provider: cursor (default), codex, or claude",
+        help="ACP provider: cursor (default), kimi, codex, or claude",
     )
     bootstrap.add_argument(
         "--acp-initial-config",

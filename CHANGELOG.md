@@ -2,7 +2,15 @@
 
 All notable user-visible changes should be recorded here. Keep migration notes concrete enough that an operator or agent can resume an older tmux-team session safely.
 
-## Unreleased
+## 0.6.1 (unreleased)
+
+- Added Kimi Code as an ACP provider. Use `--agent-runtime acp --acp-provider kimi` to launch `kimi acp`
+  in visible Toad panes. Install the role skill with `just install-skill kimi`. Kimi Code's session can be
+  restored with exact resume. [Setup and permissions](docs/acp-runtime.md)
+- The Kimi Code live demo installs the role skill in its disposable worktrees and applies `mode=yolo` before the
+  first turn. Override the demo permission mode with `LIVE_DEMO_ACP_MODE`.
+
+## 0.6.0
 
 - Senders can complete a native delivery notice with `--resolved-by MESSAGE` to link a verified result or accepted handoff. The periodic watchdog shows the outstanding pickup in its report and skips duplicate pressure for that handoff. Schema 15 supports the change. Resume the team on the updated installation at a planned checkpoint to refresh the watchdog and delivery process together.
 

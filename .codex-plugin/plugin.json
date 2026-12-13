@@ -1,6 +1,6 @@
 {
   "name": "tmux-team",
-  "version": "0.5.1",
+  "version": "0.6.1",
   "description": "Pane-visible agent team orchestration with tmux, durable inboxes, and runtime-native wake delivery.",
   "author": {
     "name": "tmux-team contributors",

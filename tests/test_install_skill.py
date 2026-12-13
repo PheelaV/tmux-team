@@ -10,7 +10,7 @@ from scripts.install_skill import install_skill, provider_skill_root, selected_p
 class InstallSkillTests(unittest.TestCase):
     def test_provider_selection_supports_subsets_and_all(self) -> None:
         self.assertEqual(selected_providers("codex,cursor,codex"), ("codex", "cursor"))
-        self.assertEqual(selected_providers("all"), ("codex", "cursor", "claude"))
+        self.assertEqual(selected_providers("all"), ("codex", "cursor", "claude", "kimi"))
         with self.assertRaises(ValueError):
             selected_providers("unknown")
 
@@ -20,10 +20,15 @@ class InstallSkillTests(unittest.TestCase):
             "CODEX_HOME": "/opt/codex",
             "CURSOR_HOME": "/opt/cursor",
             "CLAUDE_HOME": "/opt/claude",
+            "KIMI_CODE_HOME": "/opt/kimi",
         }
         self.assertEqual(provider_skill_root("codex", env), Path("/opt/codex/skills"))
         self.assertEqual(provider_skill_root("cursor", env), Path("/opt/cursor/skills"))
         self.assertEqual(provider_skill_root("claude", env), Path("/opt/claude/skills"))
+        self.assertEqual(provider_skill_root("kimi", env), Path("/opt/kimi/skills"))
+        self.assertEqual(
+            provider_skill_root("kimi", {"HOME": "/home/example"}), Path("/home/example/.kimi-code/skills")
+        )
 
     def test_install_copies_skill_and_references(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

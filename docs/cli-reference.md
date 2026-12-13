@@ -18,7 +18,7 @@ Experimental external ACP TUI roles use the same layout and durable inbox:
 
 ```bash
 tmux-team bootstrap --project-root . --agent-runtime acp \
-  --acp-tui-bin toad --acp-provider cursor \
+  --acp-tui-bin toad --acp-provider kimi \
   --goal "Inspect the failing test."
 tmux-team acp status orchestrator
 tmux-team acp wake orchestrator

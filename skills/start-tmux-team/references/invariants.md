@@ -19,7 +19,7 @@ The launching Codex thread receives external decisions and final handoffs. The t
 - Submit inbox corrections with current permissions. When the wake is denied after enqueue, retain the message ID and let the team-wide delivery watchdog retry the socket transport.
 - Native role-to-role sends use the control-plane queue even with supervision off. The sender receives a linked failure or missed-pickup notice and owns resolving the original assignment.
 - On a verified result or accepted replacement, complete the native delivery notice with `--resolved-by EVIDENCE_MESSAGE`. A plain acknowledgement or generic completion leaves pickup pressure eligible.
-- Resolve the supported local ACP adapters: Cursor `agent acp`, Codex `codex-acp`, and Claude Code `claude-agent-acp`.
+- Resolve the local ACP adapters for Kimi Code (`kimi acp`), Cursor (`agent acp`), Codex (`codex-acp`), and Claude Code (`claude-agent-acp`).
   Keep provider credentials and global permissions external.
 
 ## App Server

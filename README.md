@@ -2,7 +2,7 @@
 
 ![tmux-team banner](docs/assets/banner.png)
 
-`tmux-team` is a tiny tmux-native control plane for visible agent teams. Codex is the default built-in runtime.
+`tmux-team` is a tiny tmux-native control plane for visible agent teams. It runs Codex natively and Kimi Code through ACP.
 
 Plain tmux is great until you have four agents: prompts collide, panes enter copy mode, messages disappear into scrollback, and nobody knows what is actually done.
 
@@ -28,7 +28,7 @@ Run the same public-snapshot task through an external ACP TUI runtime with:
 
 ```bash
 just live-demo-setup
-TMUX_TEAM_RUN_LIVE_ACP=1 just live-demo-acp-bootstrap cursor '<provider-model-and-options>'
+TMUX_TEAM_RUN_LIVE_ACP=1 just live-demo-acp-bootstrap kimi '<model-id>'
 tmux attach -t tt-live-demo
 just live-demo-acp-start
 just live-demo-sleep       # after role work completes
@@ -37,7 +37,7 @@ just live-demo-verify
 just live-demo-clean
 ```
 
-The ACP path uses the same control interface for Cursor, Codex, and Claude Code. Use
+The ACP path uses the same control interface for Kimi Code, Cursor, Codex, and Claude Code. Use
 `LIVE_DEMO_ACP_AGENT_COMMAND` to override the local adapter command for the selected provider.
 
 Expected shape:
@@ -99,6 +99,7 @@ CLIs, credentials, or every adapter.
 | Runtime | Required local tools | Setup | tmux-team selection |
 | --- | --- | --- | --- |
 | Native Codex | `tmux`, [Codex CLI](https://developers.openai.com/codex/cli), tmux-team CLI/skill | Authenticate Codex locally | default; no ACP flags |
+| Kimi Code ACP | Toad, [Kimi Code CLI](https://www.kimi.com/code/docs/en/kimi-code-cli/reference/kimi-acp) | Run `kimi login` or configure a model provider in Kimi Code | `--agent-runtime acp --acp-provider kimi` |
 | Cursor ACP | Toad, [Cursor Agent](https://cursor.com/docs/cli/installation) | `agent login`; use project policy for autonomous commands | `--agent-runtime acp --acp-provider cursor` |
 | Codex ACP | Toad, `@agentclientprotocol/codex-acp` | Install the adapter with its bundled Codex binary and authenticate Codex | `--agent-runtime acp --acp-provider codex` |
 | Claude ACP | Toad, `@agentclientprotocol/claude-agent-acp`, Claude credentials | Install the npm adapter or standalone bundle and authenticate Claude Code | `--agent-runtime acp --acp-provider claude` |
@@ -109,13 +110,15 @@ Preflight the selected runtime before bootstrap:
 toad acp --help
 agent status  # Cursor
 codex --version
+kimi acp --help
 
 # Install only the adapter(s) you use:
 npm install -g @agentclientprotocol/codex-acp       # Codex
 npm install -g @agentclientprotocol/claude-agent-acp  # Claude
 ```
 
-The default ACP commands are `agent acp` for Cursor, `codex-acp` for Codex, and `claude-agent-acp` for Claude Code.
+The ACP commands are `kimi acp` for Kimi Code, `agent acp` for Cursor, `codex-acp` for Codex, and `claude-agent-acp`
+for Claude Code. Kimi Code ships its ACP command in the CLI.
 Codex ACP uses local Codex/ChatGPT or API-key authentication. Claude ACP uses local Claude credentials and settings
 through the Claude Agent SDK.
 
@@ -157,11 +160,11 @@ git clone https://github.com/PheelaV/tmux-team.git
 cd tmux-team
 just install-skill
 # or select one or more Agent Skills homes explicitly:
-just install-skill codex,cursor,claude
+just install-skill codex,kimi
 just install-skill all
 ```
 
-The default is `codex`. Provider-specific destinations honor `CODEX_HOME`, `CURSOR_HOME`, and `CLAUDE_HOME`.
+The default is `codex`. Provider-specific destinations honor `CODEX_HOME`, `KIMI_CODE_HOME`, `CURSOR_HOME`, and `CLAUDE_HOME`.
 Installation copies the same skill and invariants to every selected provider.
 
 ## Getting Started: Fix A Failing Test
@@ -244,17 +247,17 @@ The ACP runtime launches one visible Toad TUI per role. Toad owns the ACP child 
 launches the TUI and sends compact prompts through its local control socket:
 
 ```bash
-just install-skill cursor
+just install-skill kimi
 
 tmux-team bootstrap \
   --project-root . \
   --agent-runtime acp \
   --acp-tui-bin toad \
-  --acp-provider cursor \
+  --acp-provider kimi \
   --goal "Inspect the smallest failing test and report the result."
 ```
 
-Use `--acp-provider codex` or `--acp-provider claude` to select their installed standard adapters. Pass
+Use `--acp-provider cursor`, `--acp-provider codex`, or `--acp-provider claude` to select another installed adapter. Pass
 `--acp-agent-command` for flags, `npx`, or a pinned/local executable for the selected provider.
 
 Use repeatable `--acp-initial-config ID=VALUE` when the first model turn must use an explicit model, effort, fast mode,

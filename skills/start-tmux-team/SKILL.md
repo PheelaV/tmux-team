@@ -108,7 +108,7 @@ ACP TUI bootstrap runs a Toad operator agent in `tt-control`, visible `tt-agents
 sockets; the control agent is not a role and receives no inbox work. The detailed runtime contract is in
 `references/acp-runtime.md`.
 
-For ACP teams, `--acp-provider cursor|codex|claude` selects the local stdio adapter. Use `--acp-agent-command`
+For ACP teams, `--acp-provider kimi|cursor|codex|claude` selects the local stdio adapter. Use `--acp-agent-command`
 for flags or a pinned executable for the selected provider. Keep provider credentials and permissions external.
 
 After startup, report the tmux session, config path, app-server endpoint, role thread IDs, and attach command:

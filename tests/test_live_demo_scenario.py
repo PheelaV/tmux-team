@@ -134,6 +134,14 @@ runtime_session_id = "collector-session"
             acp_demo_initial_config("claude", "example-model", "medium", "true"),
             ("model=example-model", "mode=bypassPermissions", "effort=medium", "fast=true"),
         )
+        self.assertEqual(
+            acp_demo_initial_config("kimi", "example-model", "high", ""),
+            ("model=example-model", "mode=yolo", "thinking=high"),
+        )
+        self.assertEqual(
+            acp_demo_initial_config("kimi", "example-model", "", "", mode="default"),
+            ("model=example-model", "mode=default"),
+        )
 
     def test_fast_verification_uses_the_option_id_when_other_model_options_are_present(self) -> None:
         sessions = {
@@ -169,6 +177,19 @@ runtime_session_id = "collector-session"
             )
             self.assertEqual(settings["permissions"]["defaultMode"], "bypassPermissions")
         self.assertEqual(exclude.read_text(encoding="utf-8"), ".claude/settings.local.json\n")
+
+    def test_prepare_kimi_demo_provider_installs_the_skill_in_each_worktree(self) -> None:
+        worktrees = [Path(self.metadata[key]) for key in ("project", "implementer_worktree", "collector_worktree")]
+        skill_path = Path(".kimi-code/skills/start-tmux-team")
+
+        with patch("scripts.live_demo_scenario.git_output", return_value=".git/info/exclude"):
+            prepare_acp_demo_provider(self.metadata, "kimi")
+            prepare_acp_demo_provider(self.metadata, "kimi")
+
+        for worktree in worktrees:
+            self.assertTrue((worktree / skill_path / "SKILL.md").is_file())
+            self.assertTrue((worktree / skill_path / "references/invariants.md").is_file())
+        self.assertEqual((self.project / ".git/info/exclude").read_text(encoding="utf-8"), f"{skill_path}/\n")
 
 
 if __name__ == "__main__":

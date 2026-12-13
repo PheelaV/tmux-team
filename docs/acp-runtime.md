@@ -16,6 +16,7 @@ toad acp --help
 agent status
 codex --version
 claude --version
+kimi acp --help
 
 npm install -g @agentclientprotocol/codex-acp
 npm install -g @agentclientprotocol/claude-agent-acp
@@ -39,6 +40,7 @@ Canonical provider presets:
 
 | Provider | Local stdio command | Authentication |
 | --- | --- | --- |
+| Kimi Code | `kimi acp` | `kimi login` or a model provider configured in Kimi Code |
 | Cursor | `agent acp` | Cursor Agent login |
 | Codex | `codex-acp` | local ChatGPT/Codex login, API key, or configured gateway |
 | Claude | `claude-agent-acp` | local Claude credentials/settings through the official Claude Agent SDK |
@@ -46,15 +48,18 @@ Canonical provider presets:
 Toad launches these adapters as local child processes over stdio.
 
 ```bash
+just install-skill kimi
+
 tmux-team bootstrap --project-root . \
   --agent-runtime acp \
   --acp-tui-bin toad \
-  --acp-provider claude \
+  --acp-provider kimi \
   --goal "Inspect the failing test and report verified evidence."
 ```
 
-Use `--acp-agent-command` for `npx`, a pinned/local executable, or provider flags for Cursor, Codex, or Claude Code.
-Bootstrap prints the provider install hint when its executable is missing.
+Kimi Code discovers the role skill under `$KIMI_CODE_HOME/skills` (by default `~/.kimi-code/skills`). Keep `kimi`
+on the `PATH` used to launch the team, or pass `--acp-agent-command '/path/to/kimi acp'`. The same flag can
+override other provider commands. Bootstrap prints the provider install hint when its executable is missing.
 
 Apply provider-advertised options before the first startup prompt when model/cost or permission behavior must be
 deterministic:
@@ -65,6 +70,10 @@ tmux-team bootstrap --project-root . --agent-runtime acp --acp-provider codex \
   --acp-initial-config reasoning_effort=medium \
   --acp-initial-config fast-mode=false
 ```
+
+Kimi Code exposes `model` and `mode`, and it advertises `thinking` when the selected model supports it. Use the
+model alias and values reported by the running Kimi session. The Kimi Code CLI supports loading saved sessions for
+exact resume. [Kimi Code ACP reference](https://www.kimi.com/code/docs/en/kimi-code-cli/reference/kimi-acp)
 
 IDs and values must come from that adapter's ACP config surface. Bootstrap fails rather than sending the startup turn
 when an option is missing, invalid, or not confirmed.
@@ -103,6 +112,10 @@ Add only the commands and scoped filesystem access required by the role, for exa
 separate worktrees, make the project-local policy available in each worktree before bootstrap.
 
 tmux-team does not modify provider-global permission files.
+
+Kimi Code uses its existing permission policy. ACP exposes the permission mode as `mode`, and Toad displays
+approval requests in the pane. Select Kimi's Ask When Needed mode with `--acp-initial-config mode=yolo` when the
+team's worktrees are authorized for routine autonomous operations. The isolated live demo selects it at startup.
 
 Codex ACP advertises approval and sandbox modes and supports `INITIAL_AGENT_MODE=agent-full-access` as an explicit
 autonomous launch setting. Claude ACP reads Claude Code user/project/local settings; use project-local

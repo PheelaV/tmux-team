@@ -22,13 +22,15 @@ toad acp --help
 agent status
 codex-acp --version
 claude-agent-acp --version
+kimi acp --help
 tmux-team bootstrap --project-root . --agent-runtime acp \
-  --acp-tui-bin toad --acp-provider claude \
+  --acp-tui-bin toad --acp-provider kimi \
   --goal "USER_GOAL"
 ```
 
-The supported local adapters are Cursor `agent acp`, Codex `codex-acp`, and Claude Code `claude-agent-acp`.
-Use `--acp-agent-command` for provider flags, `npx`, or pinned/local executables for those providers.
+The local adapters are Kimi Code `kimi acp`, Cursor `agent acp`, Codex `codex-acp`, and Claude Code `claude-agent-acp`.
+Use `--acp-agent-command` for provider flags, `npx`, or a pinned executable. Before bootstrapping a Kimi Code team,
+verify Kimi authentication or model configuration and install this skill with `just install-skill kimi` from the checkout.
 
 Bootstrap must wait for every role's versioned `ping`/`status` handshake, then record its control socket and runtime
 session ID. A provider-triggered TUI crash is a bootstrap failure, not a healthy team.
@@ -44,8 +46,8 @@ choice. For constrained operation, use project-local `.cursor/cli.json`; do not 
 `~/.cursor/cli-config.json`.
 
 Codex ACP can start with `INITIAL_AGENT_MODE=agent-full-access` only when the operator explicitly accepts it. Claude
-ACP reads Claude Code settings; use `.claude/settings.local.json` for deliberate worktree-local policy. Never modify
-global provider policy during bootstrap.
+ACP reads Claude Code settings; use `.claude/settings.local.json` for deliberate worktree-local policy. Kimi Code
+applies its own permission policy and advertises a `mode` option. Keep global provider policy external to bootstrap.
 
 The startup loop invokes both `command` and `tmux-team`, so a Cursor allowlist needs at least:
 
